@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+@types/
+
+# Build output (npm run build / npm run release rebuild them)
+dist/
+target/
+build/
+*.tgz
+
+# ServiceNow SDK local state and installer state (scope remembered per instance, builds for other scopes)
+.now/
+.iau/
+
+# Release files (update set XML, SDK package, retarget.html): built by npm run release
+# and attached to each GitHub release instead of being committed
+release/
+
+# Credentials and local configuration: never commit these
+.env
+.env.*
+*.pem
+*.key
+.npmrc
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Private drafts kept next to the project
+COMMUNITY_POST.md

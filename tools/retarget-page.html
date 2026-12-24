@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instance Administrator Utilities __VERSION__ · Your own scope</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f7f8f6; --surface: #fff; --fg: #17201c; --muted: #5a675f; --line: #dbe1da; --accent: #0e6b52; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111613; --surface: #171d19; --fg: #e4ebe6; --muted: #9aa8a0; --line: #2b3530; --accent: #4fc99d; --bad: #ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 6px; line-height: 1.25; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin: 18px 0; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: inherit; font: 15px ui-monospace, Menlo, Consolas, monospace; }
+  input[type=file] { font: inherit; }
+  button { font: inherit; font-weight: 600; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); border-radius: 7px; padding: 8px 16px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .err { color: var(--bad); }
+  ul { padding-left: 20px; margin: 8px 0 0; }
+  a { color: var(--accent); }
+  ol { padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Install under your own scope</h1>
+  <p class="muted">Instance Administrator Utilities __VERSION__ is built under the scope <code>__SCOPE__</code>. This page puts the release files under your scope, usually <code>x_&lt;your vendor prefix&gt;_iau</code>, so the app shows up as your company's. It runs only in this browser: nothing is uploaded.</p>
+  <p class="muted">Pick your scope once and keep it: later versions re-targeted to the same scope upgrade your install. Re-targeting an app you already installed under <code>__SCOPE__</code> gives a second, separate app. With the SDK, <code>npm run setup</code> does all of this for you.</p>
+
+  <section>
+    <label for="files">1. The release files</label>
+    <input id="files" type="file" accept=".xml" multiple>
+    <p class="hint">Pick the batch file (<code>Instance_Administrator_Utilities___VERSION___batch.xml</code>), or the app and loader files. Pick all the files you will import at once, so their shared ids change the same way.</p>
+  </section>
+
+  <section>
+    <label for="prefix">2. Your vendor prefix, or a full scope</label>
+    <input id="prefix" type="text" placeholder="acme  or  x_acme_iau" autocomplete="off" spellcheck="false">
+    <p class="hint">The vendor prefix is the system property <code>glide.appcreator.company.code</code> on your instance. New scope: <code id="preview">—</code></p>
+  </section>
+
+  <section>
+    <button id="go" type="button" disabled>3. Make my files</button>
+    <p id="message" class="hint" aria-live="polite"></p>
+    <ul id="downloads"></ul>
+  </section>
+
+  <p class="muted">Then import the downloaded batch file: <strong>System Update Sets &gt; Retrieved Update Sets &gt; Import Update Set from XML</strong>, open it, <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</p>
+</main>
+<script>
+/*__RETARGET_CORE__*/
+</script>
+<script>
+(function () {
+  'use strict';
+  var FROM = '__SCOPE__', LOADER = '__LOADER__';
+  var core = window.IAURetarget;
+  var filesInput = document.getElementById('files');
+  var prefixInput = document.getElementById('prefix');
+  var preview = document.getElementById('preview');
+  var button = document.getElementById('go');
+  var message = document.getElementById('message');
+  var downloads = document.getElementById('downloads');
+  var urls = [];
+
+  function targetScope() {
+    var value = prefixInput.value.trim().toLowerCase();
+    if (!value) return '';
+    return value.indexOf('x_') === 0 ? value : core.scopeForPrefix(value) || ('x_' + value + '_iau');
+  }
+  function refresh() {
+    var scope = targetScope();
+    var problem = scope ? core.scopeProblem(scope) : '';
+    if (scope === FROM) problem = 'That is the scope the files already have.';
+    preview.textContent = scope || '—';
+    preview.className = problem ? 'err' : '';
+    message.textContent = problem;
+    message.className = problem ? 'hint err' : 'hint';
+    button.disabled = !scope || !!problem || !filesInput.files.length;
+  }
+  prefixInput.addEventListener('input', refresh);
+  filesInput.addEventListener('change', refresh);
+
+  button.addEventListener('click', function () {
+    var scope = targetScope();
+    urls.forEach(function (url) { URL.revokeObjectURL(url); });
+    urls = [];
+    downloads.replaceChildren();
+    Promise.all(Array.prototype.map.call(filesInput.files, function (file) {
+      return file.text().then(function (text) { return { name: file.name, text: text }; });
+    })).then(function (files) {
+      var notOurs = files.filter(function (file) { return file.text.indexOf(FROM) < 0; });
+      if (notOurs.length) throw new Error(notOurs.map(function (f) { return f.name; }).join(', ') + ' is not a release file of scope ' + FROM + '.');
+      var result = core.retargetReleaseFiles(files, { from: FROM, loader: LOADER, to: scope });
+      result.forEach(function (file) {
+        var url = URL.createObjectURL(new Blob([file.text], { type: 'text/xml' }));
+        urls.push(url);
+        var link = document.createElement('a');
+        link.href = url;
+        link.download = file.name;
+        link.textContent = file.name;
+        var item = document.createElement('li');
+        item.append(link);
+        downloads.append(item);
+      });
+      message.className = 'hint';
+      message.textContent = 'Done: ' + result.length + ' file' + (result.length === 1 ? '' : 's') + ' under ' + scope + ', loader ' + scope + '_loader. Download them below.';
+    }).catch(function (error) {
+      message.className = 'hint err';
+      message.textContent = error.message;
+    });
+  });
+})();
+</script>
+</body>
+</html>

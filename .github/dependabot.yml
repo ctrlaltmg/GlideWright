@@ -1,0 +1,17 @@
+# Weekly update checks for the build tools and the CI actions.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # These follow the versions pinned by @servicenow/sdk: another one cannot be installed next to it.
+      - dependency-name: eslint
+      - dependency-name: "@eslint/js"
+      - dependency-name: globals
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

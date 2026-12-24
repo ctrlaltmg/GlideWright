@@ -1,0 +1,15 @@
+{
+    "scope": "x_iau_app",
+    "scopeId": "65eecb06c3b013104a75fe3d0501310b",
+    "name": "Instance Administrator Utilities",
+    "description": "Technical names, a command palette and admin tools for ServiceNow administrators.",
+    "serverModulesDir": "src/server/modules",
+    "jsLevel": "es_latest",
+    "applicationRuntimePolicy": "none",
+    "licensing": {
+        "licensable": true,
+        "enforceLicense": "none",
+        "licenseModel": "none",
+        "licenseCategory": "none"
+    }
+}

@@ -1,0 +1,58 @@
+{
+    "name": "instance-administrator-utilities",
+    "version": "1.0.0",
+    "private": true,
+    "description": "Technical names, a command palette and admin tools for ServiceNow administrators.",
+    "license": "MIT",
+    "keywords": [
+        "servicenow",
+        "servicenow-sdk",
+        "fluent",
+        "scoped-app",
+        "command-palette",
+        "developer-tools",
+        "atf"
+    ],
+    "homepage": "https://ctrlaltmg.github.io/GlideWright/",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/ctrlaltmg/GlideWright.git"
+    },
+    "bugs": {
+        "url": "https://github.com/ctrlaltmg/GlideWright/issues"
+    },
+    "bin": {
+        "iau-setup": "tools/installer/cli.js"
+    },
+    "scripts": {
+        "build": "node tools/build.js",
+        "check": "node tools/check.js",
+        "lint": "eslint --max-warnings 0 .",
+        "test": "node --test test/*.test.js",
+        "setup": "node tools/installer/cli.js",
+        "retarget": "node tools/retarget.js",
+        "release": "node tools/release.js",
+        "uninstall": "node tools/installer/cli.js --uninstall",
+        "docs:sync": "node tools/sync-servicenow-docs.js",
+        "docs:check": "node tools/sync-servicenow-docs.js --check"
+    },
+    "imports": {
+        "#now:*": "./@types/servicenow/fluent/*/index.js"
+    },
+    "devDependencies": {
+        "@eslint/js": "9.39.4",
+        "@servicenow/glide": "27.0.5",
+        "@servicenow/sdk": "4.15.0",
+        "acorn": "8.19.2",
+        "eslint": "9.39.4",
+        "globals": "17.3.0"
+    },
+    "engines": {
+        "node": ">=22"
+    },
+    "servicenow": {
+        "scope": "x_iau_app",
+        "loader": "iau_loader",
+        "suite": "Instance Administrator Utilities"
+    }
+}

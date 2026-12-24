@@ -1,0 +1,682 @@
+<header class="topbar">
+  <a class="brand" href="#overview"><span class="brand-mark">/</span>GlideWright<span class="brand-sub"> – Instance Administrator Utilities</span></a>
+  <span class="ver">v1.0.0</span>
+  <span class="spacer"></span>
+  <span class="kbd-hint">Open the palette with <kbd>Ctrl</kbd> <kbd>/</kbd> or <kbd>Option</kbd> <kbd>K</kbd></span>
+</header>
+
+<div class="shell">
+  <nav class="sidenav" aria-label="Sections">
+    <h4>Get started</h4>
+    <ul>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#quickstart">Quick start</a></li>
+      <li><a href="#installation">Installation</a></li>
+      <li><a href="#setup">Setup check</a></li>
+      <li><a href="#access">Roles and switches</a></li>
+    </ul>
+    <h4>Guides</h4>
+    <ul>
+      <li><a href="#palette">Command palette</a></li>
+      <li><a href="#context">Commands on the current page</a></li>
+      <li><a href="#technical-names">Technical names</a></li>
+      <li><a href="#tools">Admin tools</a></li>
+      <li><a href="#diagnostics">Diagnostics</a></li>
+      <li><a href="#releases">Releases</a></li>
+      <li><a href="#regulated">Regulated environments</a></li>
+      <li><a href="#custom-commands">Team and custom commands</a></li>
+      <li><a href="#workspaces">Classic UI, Workspaces and portals</a></li>
+    </ul>
+    <h4>Reference</h4>
+    <ul>
+      <li><a href="#commands">All commands</a></li>
+      <li><a href="#configuration">Configuration</a></li>
+      <li><a href="#app-files">Application files</a></li>
+      <li><a href="#rest-api">REST API</a></li>
+      <li><a href="#security">Security</a></li>
+      <li><a href="#testing">ATF test suite</a></li>
+    </ul>
+    <h4>Help</h4>
+    <ul>
+      <li><a href="#troubleshooting">Troubleshooting</a></li>
+      <li><a href="#limitations">Known limitations</a></li>
+      <li><a href="#changelog">Changelog</a></li>
+      <li><a href="#roadmap">Roadmap</a></li>
+    </ul>
+  </nav>
+
+  <main>
+    <div class="content">
+      <details class="mobile-nav">
+        <summary>On this page</summary>
+        <ul>
+          <li><a href="#overview">Overview</a></li><li><a href="#quickstart">Quick start</a></li>
+          <li><a href="#installation">Installation</a></li><li><a href="#setup">Setup check</a></li>
+          <li><a href="#access">Roles and switches</a></li><li><a href="#palette">Command palette</a></li>
+          <li><a href="#context">Current page</a></li><li><a href="#technical-names">Technical names</a></li>
+          <li><a href="#tools">Admin tools</a></li><li><a href="#diagnostics">Diagnostics</a></li>
+          <li><a href="#releases">Releases</a></li><li><a href="#regulated">Regulated environments</a></li>
+          <li><a href="#custom-commands">Custom commands</a></li>
+          <li><a href="#workspaces">Workspaces and portals</a></li><li><a href="#commands">All commands</a></li>
+          <li><a href="#configuration">Configuration</a></li><li><a href="#app-files">App files</a></li>
+          <li><a href="#rest-api">REST API</a></li><li><a href="#security">Security</a></li>
+          <li><a href="#testing">ATF suite</a></li><li><a href="#troubleshooting">Troubleshooting</a></li>
+          <li><a href="#limitations">Limitations</a></li><li><a href="#changelog">Changelog</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
+        </ul>
+      </details>
+
+      <!-- ============================ OVERVIEW ============================ -->
+      <section id="overview" class="hero-in">
+        <div class="eyebrow">Scoped application · x_iau_app</div>
+        <h1>Instance Administrator Utilities</h1>
+        <p class="lede">Technical names on classic, Workspace and portal forms, the current scope and update set in the header, and a keyboard-driven command palette with 187 commands for navigating, inspecting, testing and administering the instance.</p>
+        <p>GlideWright is the name of the project's repository on GitHub. The app itself is called <strong>Instance Administrator Utilities</strong>, and that is the name you see in ServiceNow.</p>
+
+        <div class="demo" aria-label="Live demo of the command palette">
+          <div class="demo-caption"><span>Try it. The demo pretends you are on incident INC0000060, so commands that use the current page work.</span><span><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Tab</kbd> complete · <kbd>Enter</kbd> run</span></div>
+          <div class="palette" id="demo-palette">
+            <input id="demo-input" type="text" role="combobox" aria-expanded="true" aria-controls="demo-list" aria-autocomplete="list" aria-label="Command" placeholder="Type a command...  (:docs for help, :custom for your own)" autocomplete="off" spellcheck="false">
+            <div class="p-status">Update set: Default [Instance Administrator Utilities]  ·  Scope: Instance Administrator Utilities</div>
+            <ul id="demo-list" role="listbox" aria-label="Matching commands"></ul>
+            <div class="p-foot" id="demo-foot" aria-live="polite"></div>
+          </div>
+          <div class="try-row" aria-label="Examples">
+            <button class="chip" type="button" data-try="dict">dict</button>
+            <button class="chip" type="button" data-try="xml">xml</button>
+            <button class="chip" type="button" data-try="inc.find printer">inc.find printer</button>
+            <button class="chip" type="button" data-try="incmy">incmy (fuzzy)</button>
+            <button class="chip" type="button" data-try="copy.gr">copy.gr</button>
+            <button class="chip" type="button" data-try="cache">cache</button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:22px">
+          <div class="card"><h4>Technical names</h4><p>Field names on labels, values on choices, column names on lists and table links, in the Classic UI and on Workspace forms; variable names on portal forms and catalog items. Double-click a label for field details.</p></div>
+          <div class="card"><h4>Commands that know the page</h4><p><code>dict</code>, <code>acl</code>, <code>xml</code> or <code>versions</code> work on the form or list you have open.</p></div>
+          <div class="card"><h4>Admin tools</h4><p>sys_id lookup, code search, update set and scope switching, impersonation and a logged background-script runner.</p></div>
+          <div class="card"><h4>Scope and update set in the header</h4><p>The current application scope and update set, always visible right of the search field in the Next Experience header. Click either one to switch.</p></div>
+          <div class="card"><h4>Team commands</h4><p>Share commands through a system property. Everyone can still add their own in a user preference.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================ QUICK START ============================ -->
+      <section id="quickstart">
+        <h2>Quick start<a class="anchor" href="#quickstart" aria-label="Link to Quick start">#</a></h2>
+        <ol class="steps">
+          <li><div>Install the application with <code>npm run setup</code>, or from its update set XML (see <a href="#installation">Installation</a>).</div></li>
+          <li><div>Open <strong>Instance Administrator Utilities &gt; Documentation</strong>. In <a href="#setup">Setup check</a>, make sure the global loader shows <em>Installed</em> (install it there if you used the app file only). The palette works straight away.</div></li>
+          <li><div>Turn on what you want there: technical names in the Classic UI (labels then show their field name as a pill: Short description <span class="tn-pill">short_description</span>), technical names in Workspaces and in portals, and the scope and update set in the header. For portals, an admin also runs <em>Load in portals</em> once in <a href="#setup">Setup check</a>.</div></li>
+          <li><div>Press <kbd>Ctrl</kbd> <kbd>/</kbd> (where <kbd>/</kbd> is <kbd>Shift</kbd> <kbd>7</kbd>, press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>7</kbd>; on any keyboard <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>K</kbd> works too), type <code>inc.my</code> and press <kbd>Enter</kbd>.</div></li>
+        </ol>
+      </section>
+
+      <!-- ============================ INSTALLATION ============================ -->
+      <section id="installation">
+        <h2>Installation<a class="anchor" href="#installation" aria-label="Link to Installation">#</a></h2>
+        <p>The application has two parts. Everything lives in the scoped app <code>x_iau_app</code>, except a small global UI Script and a global Script Include, for what ServiceNow only allows in the global scope.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Part</th><th>Scope</th><th>What it is</th></tr></thead>
+          <tbody>
+            <tr><td>Instance Administrator Utilities</td><td><code>x_iau_app</code></td><td>Palette UI Script, roles, properties, REST API, Script Include, documentation, menu, ATF suite. No tables.</td></tr>
+            <tr><td><code>iau_loader</code></td><td>Global</td><td>A Global UI Script of about 20 lines that loads <code>x_iau_app.iau_command_palette.jsdbx</code> on every page</td></tr>
+            <tr><td><code>x_iau_app_UpdateSets</code></td><td>Global</td><td>A Global Script Include with every write to an update set (<code>us.add</code>, the update set manager, releases): ServiceNow allows that only in the global scope. It checks the roles itself.</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>With the installer (recommended)</h3>
+        <p>From the source repository, with Node.js 22 or later and an admin login on the instance:</p>
+        <div class="codeblock"><span class="lang">bash</span><button class="copy" type="button" data-copy="setup-cmd">Copy</button><pre id="setup-cmd"><code>npm install
+npm run setup</code></pre></div>
+        <p><code>npm run setup</code> signs in with the ServiceNow SDK (the SDK asks for the password; setup never sees it), checks the instance, picks the scope, builds and installs the app, creates the global loader, optionally loads the palette in portals, checks the install and runs the ATF suite. It asks before every change; <code>--dry-run</code> changes nothing.</p>
+
+        <h3>Without the SDK</h3>
+        <ol class="prose">
+          <li>Go to <strong>System Update Sets &gt; Retrieved Update Sets</strong> and click <strong>Import Update Set from XML</strong>.</li>
+          <li>Import <code>Instance_Administrator_Utilities_1.0.0_batch.xml</code>, which holds the app and the loader.</li>
+          <li>Open the parent, <strong>Instance Administrator Utilities 1.0.0 (app + global loader)</strong>, click <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</li>
+        </ol>
+        <p>With two files instead: the app file <code>Instance_Administrator_Utilities_1.0.0.xml</code> first, then the loader file, or <strong>Install the loader</strong> in <a href="#setup">Setup check</a>.</p>
+
+        <h3>Which scope</h3>
+        <p>The app always takes the vendor prefix of the instance it is installed on: <code>x_&lt;prefix&gt;_iau</code>. Every instance of a company shares the prefix, so dev, test and prod get the same app and every new version upgrades it; the SDK also refuses an app with another prefix. For the XML files, <code>retarget.html</code>, attached to each GitHub release, puts them under your prefix in the browser. A copy under another prefix stays a separate app: remove it after installing.</p>
+      </section>
+
+      <!-- ============================ SETUP ============================ -->
+      <section id="setup">
+        <h2>Setup check<a class="anchor" href="#setup" aria-label="Link to Setup check">#</a></h2>
+        <p id="setup-intro">When this page is opened from the instance, this section checks the installation for you and can fix what is missing.</p>
+        <div id="setup-panel" class="setup" hidden>
+          <div class="setup-row" id="setup-loader"><span class="pill e">Checking</span><div><strong>Global loader</strong><span class="muted-block">The <code>iau_loader</code> Global UI Script in the global scope.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-helper"><span class="pill e">Checking</span><div><strong>Update set helper</strong><span class="muted-block">The <code>x_iau_app_UpdateSets</code> Global Script Include that <code>us.add</code> uses: ServiceNow allows its update set API only in the global scope. Needs admin.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-portals"><span class="pill e">Checking</span><div><strong>Portals</strong><span class="muted-block">The loader in the JS includes of every portal theme, so the palette works on Service Portal, Employee Center and other portals. Needs admin.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-app"><span class="pill e">Checking</span><div><strong>Instance Administrator Utilities</strong><span class="muted-block">The master switch, your preference <code>iau.enabled</code>. Off: the standard ServiceNow experience.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-classic"><span class="pill e">Checking</span><div><strong>Technical names in the Classic UI</strong><span class="muted-block">Your preference <code>iau.classic_fields</code>.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-workspace-fields"><span class="pill e">Checking</span><div><strong>Technical names in Workspaces</strong><span class="muted-block">Your preference <code>iau.workspace_fields</code>.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-portal-names"><span class="pill e">Checking</span><div><strong>Technical names in portals</strong><span class="muted-block">Your preference <code>iau.portal_names</code>.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-header"><span class="pill e">Checking</span><div><strong>Scope and update set in the header</strong><span class="muted-block">Your preference <code>iau.header_context</code>.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-theme"><span class="pill e">Checking</span><div><strong>Colors</strong><span class="muted-block">Your preference <code>iau.theme</code>: the palette and these docs.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-shortcut"><span class="pill e">Checking</span><div><strong>Palette shortcut</strong><span class="muted-block">Your preference <code>iau.palette_shortcut</code>.</span></div><span class="setup-action"></span></div>
+          <div class="setup-row" id="setup-api"><span class="pill e">Checking</span><div><strong>App REST API</strong><span class="muted-block"><code>GET /api/x_iau_app/iau/config</code></span></div><span class="setup-action"></span></div>
+          <p class="setup-msg" id="setup-msg" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <!-- ============================ ACCESS ============================ -->
+      <section id="access">
+        <h2>Roles and switches<a class="anchor" href="#access" aria-label="Link to Roles and switches">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Role</th><th>Grants</th></tr></thead>
+          <tbody>
+            <tr><td><code>x_iau_app.user</code></td><td>Technical names, the palette and every tool that needs no other role. Admins have every role implicitly.</td></tr>
+            <tr><td><code>x_iau_app.power</code></td><td>Contains <code>.user</code>, plus impersonation, the background-script runner, the update set manager (with admin) and adding update sets to a release.</td></tr>
+            <tr><td><code>x_iau_app.release_manager</code></td><td>Contains <code>.user</code>. Creates, submits, deploys and cancels <a href="#releases">releases</a>.</td></tr>
+            <tr><td><code>x_iau_app.release_approver</code></td><td>Contains <code>.user</code>. Approves releases, or returns them. Give it to people who do not make the changes.</td></tr>
+            <tr><td><code>x_iau_app.auditor</code></td><td>Contains <code>.user</code>. Reads the <a href="#regulated">audit trail</a>.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Each user then chooses what they see. The switches are personal preferences. With the master switch on (the default), the palette is always available, in the Classic UI, in Workspaces and, once loaded there, in portals; the other switches add to it.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Switch</th><th>Preference</th><th>Controls</th></tr></thead>
+          <tbody>
+            <tr><td>Instance Administrator Utilities</td><td><code>iau.enabled</code></td><td>The master switch, on by default. Off: no palette, no technical names, no header display; the globe button is back. The settings still open.</td></tr>
+            <tr><td>Technical names in the Classic UI</td><td><code>iau.classic_fields</code></td><td>Field names, choice values, list columns and table links on classic pages</td></tr>
+            <tr><td>Technical names in Workspaces</td><td><code>iau.workspace_fields</code></td><td>Field names and choice values on Workspace forms, column names on Workspace lists</td></tr>
+            <tr><td>Scope and update set in the header</td><td><code>iau.header_context</code></td><td>The current application scope and update set right of the search field in the Next Experience header, in place of the globe button</td></tr>
+            <tr><td>Links to UI actions</td><td><code>iau.ui_action_links</code></td><td>A small pencil pill next to each button and related link of classic forms and lists, and each action button of Workspace forms. Click: the UI action (or declarative action) in a new tab. Shift + click: the UI action's script in the script debugger. Command <code>ua</code>. Off by default.</td></tr>
+            <tr><td>Edit warning</td><td><code>iau.edit_warning</code></td><td>A message on a configuration record that also has a change in another open update set. Off by default. Command <code>us.warn</code>.</td></tr>
+            <tr><td>Instance label</td><td><code>iau.instance_label</code></td><td>The badge and tab-title prefix of your instance label, when you have set one. The tab icon stays the page's own. On by default.</td></tr>
+            <tr><td>Instance label text</td><td><code>iau.instance_label_text</code></td><td>Your label for this instance, such as <code>PROD</code>, <code>TEST</code> or <code>DEV</code> (at most 40 characters). Empty (default): no label. Each user sets their own in the settings; <code>:export</code> copies it.</td></tr>
+            <tr><td>Instance label color</td><td><code>iau.instance_label_color</code></td><td><code>blue</code> (default), <code>red</code>, <code>orange</code>, <code>amber</code>, <code>green</code>, <code>purple</code> or <code>gray</code>, chosen in the settings.</td></tr>
+            <tr><td>Commands for every page</td><td><code>iau.all_commands</code></td><td>Off (the default): the palette lists the commands that work on the page: form and record commands on forms, list commands on lists, and the commands that work anywhere. On: every command, everywhere.</td></tr>
+            <tr><td>Technical names in portals</td><td><code>iau.portal_names</code></td><td>Variable and field names and choice values on Service Portal and Employee Center forms, catalog items and record producers</td></tr>
+            <tr><td>Catalog item links in portals</td><td><code>iau.portal_item_links</code></td><td>A link that opens the record of a catalog item in the backend, to edit it. Off by default.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Two choices sit with the switches:</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Choice</th><th>Preference</th><th>Values</th></tr></thead>
+          <tbody>
+            <tr><td>Colors</td><td><code>iau.theme</code></td><td><code>instance</code> (default: the instance theme's colors and its light or dark mode), <code>system</code> (follow the computer's light or dark setting), <code>light</code>, <code>dark</code>. Applies to the palette and this documentation; the header rows always use the header's own colors.</td></tr>
+            <tr><td>Palette shortcut</td><td><code>iau.palette_shortcut</code></td><td><code>slash</code> (default: <kbd>Ctrl</kbd>, <kbd>Cmd</kbd> or <kbd>Option</kbd> + <kbd>/</kbd>), <code>mod-k</code> (<kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>K</kbd>), <code>alt-k</code> (only <kbd>Option</kbd>/<kbd>Alt</kbd> + <kbd>K</kbd>), or keys you record with <em>Record keys</em> in the settings, stored as for example <code>keys:ctrl+shift+KeyP</code>. Recorded keys are matched by their position on the keyboard, so they work the same on every layout. <kbd>Option</kbd>/<kbd>Alt</kbd> + <kbd>K</kbd> works with every choice.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Change them with <kbd>Ctrl</kbd> <kbd>;</kbd> (add <kbd>Shift</kbd> if your keyboard needs it to type <kbd>;</kbd>; <kbd>Option</kbd> or <kbd>Cmd</kbd> work instead of <kbd>Ctrl</kbd>) or <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>K</kbd>, which works even when the current UI is switched off, with <code>:settings</code> in the palette, or in <a href="#setup">Setup check</a>. The settings are grouped in three tabs, like ServiceNow's own Preferences: <em>General</em> (master switch, commands for every page, privacy mode, colors, palette shortcut), <em>Technical names</em> (Classic UI, Workspaces, portals, UI action links, widget links) and <em>Header and label</em> (scope and update set, instance label, its text and color). The dialog always fits the window, only the open tab scrolls, the arrow keys move between tabs, and it reopens on the tab you used last. <code>tn.ws</code>, <code>tn.portal</code> and <code>header</code> flip those switches from the palette. Changes apply straight away, in every open tab.</p>
+        <h3>Copy your settings to another instance</h3>
+        <p>Run <code>:export</code> (or <em>Copy my settings</em> in the settings) to copy your own settings, all of them user preferences: the switches, colors, palette shortcut, instance label and its color, custom commands and <code>:keys</code> shortcuts. On the other instance, run <code>:import</code> (or <em>Paste settings</em>), paste and choose <em>Apply</em>. Every value is checked first: anything that is not a known preference with a valid value stops the import, and nothing is saved. Pasting replaces the instance label too, so change it afterwards in the settings if the other instance needs another one. Not copied: the system properties (team commands, the script runner switch and extra sys_id tables), which an admin can export from the properties list.</p>
+      </section>
+
+      <!-- ============================ PALETTE ============================ -->
+      <section id="palette">
+        <h2>Command palette<a class="anchor" href="#palette" aria-label="Link to Command palette">#</a></h2>
+        <h3>Keyboard</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Keys</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Ctrl</kbd> <kbd>/</kbd> · <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>/</kbd> · <kbd>Cmd</kbd> <kbd>/</kbd></td><td>Open the palette. Press again to close it. It reacts to the <kbd>/</kbd> character, so on keyboards where <kbd>/</kbd> is <kbd>Shift</kbd> <kbd>7</kbd> (German, Spanish, Nordic, Swiss...) press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>7</kbd>. Safari keeps <kbd>Cmd</kbd> <kbd>/</kbd> for itself (show or hide the status bar), so use <kbd>Ctrl</kbd> there.</td></tr>
+            <tr><td><kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>K</kbd></td><td>Also opens the palette, the same on every keyboard layout and browser.</td></tr>
+            <tr><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> <kbd>K</kbd></td><td>Opens the palette instead of <kbd>/</kbd> when you choose it as the <em>Palette shortcut</em> in the settings.</td></tr>
+            <tr><td>Your own keys</td><td>In the settings, <em>Record keys</em> next to <em>Palette shortcut</em>, then press the keys with <kbd>Ctrl</kbd>, <kbd>Cmd</kbd> or <kbd>Option</kbd>/<kbd>Alt</kbd>. <kbd>Esc</kbd> cancels. Keys the browser keeps (close tab, new window) and the settings keys are refused.</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>;</kbd> (with <kbd>Shift</kbd> if your keyboard needs it, also with <kbd>Option</kbd> or <kbd>Cmd</kbd>) · <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>K</kbd></td><td>Settings. Works even when the palette is switched off for this UI.</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> · <kbd>Tab</kbd></td><td>Move · autocomplete</td></tr>
+            <tr><td><kbd>Enter</kbd> · <kbd>Shift</kbd> <kbd>Enter</kbd></td><td>Open in a new tab (the default, also a click) · open in this tab instead (also <kbd>Shift</kbd> + click; Classic UI only). <code>logout</code> always runs in this tab.</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Close and return focus</td></tr>
+          </tbody>
+        </table></div>
+        <h3>Syntax and ranking</h3>
+        <p><code>&lt;command&gt; [arguments]</code>. Results are ranked by exact name, name prefix, name contains, title or category contains, then <strong>fuzzy</strong> match (letters in order, so <code>incmy</code> finds <code>inc.my</code>). Within a rank, commands you use often and recently come first.</p>
+        <p>With an empty input the palette shows your <strong>recent commands</strong> first, then your custom commands, team commands and the rest. A status line shows the current update set and application scope.</p>
+        <h3>Palette actions</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Action</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>:settings</code></td><td>The settings, in three tabs: <em>General</em> (the master switch, commands for every page, privacy mode, colors, palette shortcut and <em>Record keys</em>), <em>Technical names</em> (Classic UI, Workspaces, portals, UI action links, widget links) and <em>Header and label</em> (scope and update set, instance label). <em>Copy my settings</em> and <em>Paste settings</em> sit at the bottom</td></tr>
+            <tr><td><code>:export</code></td><td>Copy your settings and custom commands, to paste on another instance</td></tr>
+            <tr><td><code>:import</code></td><td>Paste settings copied from another instance (checked before anything is saved)</td></tr>
+            <tr><td><code>:custom</code></td><td>Edit your custom commands (JSON)</td></tr>
+            <tr><td><code>:reset</code></td><td>Delete your custom commands (asks first)</td></tr>
+            <tr><td><code>:history</code></td><td>Clear recent commands</td></tr>
+            <tr><td><code>:docs</code></td><td>Open this documentation</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ CONTEXT ============================ -->
+      <section id="context">
+        <h2>Commands on the current page<a class="anchor" href="#context" aria-label="Link to Commands on the current page">#</a></h2>
+        <p>The palette reads the form or list behind it, including the page inside the Next Experience classic shell and Workspace record URLs.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Placeholder</th><th>Value</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td><code>{table}</code></td><td>Current table</td><td><code>/{table}.do?XML&amp;sys_id={sys_id}</code></td></tr>
+            <tr><td><code>{sys_id}</code></td><td>Current saved record</td><td><code>documentkey={sys_id}</code></td></tr>
+            <tr><td><code>{query}</code></td><td>Encoded query of the current list</td><td><code>/{table}_list.do?sysparm_query={query}</code></td></tr>
+            <tr><td><code>{url}</code></td><td>Current relative URL</td><td></td></tr>
+            <tr><td><code>{0|table}</code></td><td>Argument 0, or the current table when nothing is typed</td><td><code>name={0|table}</code></td></tr>
+            <tr><td><code>{arg}</code>, <code>{0}</code>, <code>{1}</code></td><td>Typed arguments</td><td><code>nameLIKE{arg}</code></td></tr>
+          </tbody>
+        </table></div>
+        <p>Every "of a table" command (<code>dict</code>, <code>br.table</code>, <code>cs</code>, <code>uip</code>, <code>uia</code>, <code>acl</code>, <code>dp</code>, <code>choice</code>, <code>dictov</code>, <code>audit</code>, <code>list</code>, <code>form</code>, <code>refs</code>) uses <code>{0|table}</code>, so its argument is optional on a form or list. The <strong>Current record</strong> commands need an open record: <code>xml</code>, <code>versions</code>, <code>history</code>, <code>attach</code>, <code>list.this</code>.</p>
+        <h3>Filter a list from the palette</h3>
+        <p>Commands that open a list take filters after the text, on any field of the table. A field that does not exist is refused before the list opens, because ServiceNow would ignore it and show every record.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Type</th><th>Shows</th></tr></thead>
+          <tbody>
+            <tr><td><code>inc -priority:1,2</code></td><td>One of several values</td></tr>
+            <tr><td><code>inc -short_description:*mail*</code></td><td>Contains; <code>mail*</code> starts with, <code>*mail</code> ends with. Quote text with spaces: <code>-short_description:"*mail server*"</code></td></tr>
+            <tr><td><code>inc -assigned_to:empty</code> · <code>-assigned_to:!empty</code></td><td>Empty, not empty; <code>!</code> in front of a value: not that value</td></tr>
+            <tr><td><code>inc -a</code> · <code>-m</code> · <code>-s</code></td><td>Active records, updated by me, of my current scope</td></tr>
+            <tr><td><code>inc -o:number</code> · <code>-od:number</code> · <code>-g:state</code></td><td>Sorted up, sorted down, grouped</td></tr>
+            <tr><td><code>user -rl:incident.caller_id:0</code></td><td>Records with no related record: users without incidents. <code>&gt;4</code> in place of <code>0</code>: with more than four</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ TECH NAMES ============================ -->
+      <section id="technical-names">
+        <h2>Technical names<a class="anchor" href="#technical-names" aria-label="Link to Technical names">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Where</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td>Form header</td><td>Incident <span class="tn-pill">incident ↗</span> (opens the list in a new tab)</td></tr>
+            <tr><td>Form labels</td><td>Short description <span class="tn-pill">short_description</span></td></tr>
+            <tr><td>Choice options</td><td><code>2 - High | 2</code></td></tr>
+            <tr><td>List titles</td><td>Incidents <span class="tn-pill">incident ↗</span>, related lists included</td></tr>
+            <tr><td>List columns</td><td>Number <span class="tn-pill">number</span></td></tr>
+            <tr><td>Workspace form labels</td><td>Caller <span class="tn-pill">caller_id</span>, drop-downs included (switch <em>Technical names in Workspaces</em>)</td></tr>
+            <tr><td>Workspace choices</td><td><code>New | 1</code></td></tr>
+            <tr><td>Workspace list columns</td><td>Number <span class="tn-pill">number</span>, related lists included</td></tr>
+            <tr><td>Portal labels and catalog variables</td><td>Topic <span class="tn-pill">topic</span>, checkboxes included (switch <em>Technical names in portals</em>)</td></tr>
+          </tbody>
+        </table></div>
+        <p>Names are the same small pills next to the labels everywhere: classic forms and lists, Workspace forms and lists, and portal forms and catalog items. On classic forms the text still reads <code>Short description | short_description</code> when you copy a label, for screen readers and for <code>g_form.getLabelOf()</code>. On Workspace and portal forms the label text is not changed at all. Choice options are drawn by the platform as plain text, so there the value follows after <code> | </code>.</p>
+        <ul class="prose">
+          <li><strong>No flicker.</strong> Your switches are cached in the browser, so the next page adds the names while it is still loading, before it is drawn. Only the first page after you sign in in a new browser waits for the server.</li>
+          <li><strong>Field details.</strong> Double-click a decorated label, on a classic form or a Workspace form (or run <code>field.info &lt;field&gt;</code> on a classic form), to see type, reference, value, mandatory and visible state, max length and default value, with links to the dictionary entry, overrides, choices, client scripts and the referenced record.</li>
+          <li><strong>Live toggle.</strong> <code>tn</code> removes or restores every decoration without a reload, on a classic page or a Workspace page.</li>
+          <li><strong>Lists refreshed in place</strong> (paging, sorting, filtering) are decorated again automatically.</li>
+        </ul>
+      </section>
+
+      <!-- ============================ TOOLS ============================ -->
+      <section id="tools">
+        <h2>Admin tools<a class="anchor" href="#tools" aria-label="Link to Admin tools">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Command</th><th>What it does</th><th>Safety</th></tr></thead>
+          <tbody>
+            <tr><td><code>copy.sysid</code> <code>copy.url</code> <code>copy.table</code> <code>copy.query</code> <code>copy.record</code> <code>copy.gr</code></td><td>Copy a value from the current page. <code>copy.gr</code> copies a ready-to-run GlideRecord snippet for the record or list.</td><td>Read only</td></tr>
+            <tr><td><code>fill</code></td><td>Fills every empty mandatory field of the open form with test data that fits the field: classic forms, Workspace forms, and portal catalog items, record producers and forms. <code>IAU test delta 482</code> for text, a recent record for references (an active user for users), a valid option for choices, today in your format for dates (on portals an hour apart, so an end comes after its start), a number, an e-mail address or a URL. In Workspaces the reference is typed and picked from the search results, as you would, so the field's reference qualifier applies. Hidden and read-only fields are left alone. Lists of references get one record; on Workspace forms dates are typed in the picker's format and checkboxes ticked. Fields it cannot fill are listed: journal and HTML fields on Workspace forms, attachments and multi-row variable sets on portals. It keeps going while scripts make more fields mandatory.</td><td>Never saves or submits: review the form, then save or submit it yourself, or leave</td></tr>
+            <tr><td><code>rec.info</code></td><td>The current record's sys_id, number, class, who created and last updated it and when, how many updates, application, update name and domain, with links to its XML, versions and audit history. Classic UI, Workspaces and portals.</td><td>Read only</td></tr>
+            <tr><td><code>form.show</code> · <code>form.edit</code> · <code>form.nomand</code></td><td>On the open classic form: show the hidden fields, make the read-only fields editable, or turn mandatory off on every field. Lists what changed.</td><td>In the browser only, until the form reloads; the server still applies its own rules when the record is saved</td></tr>
+            <tr><td><code>form.values</code></td><td>Every field of the open classic form with its value and display value, sorted by label, with a filter. Click a row to copy the value.</td><td>Read only</td></tr>
+            <tr><td><code>form.set &lt;field&gt; [value]</code></td><td>Sets one field of the saved record, also one that is not on the form, after showing the old and the new value. Journal, password and system fields are refused. It then reads the value back and says so when a rule of the instance changed or refused it.</td><td>Saves at once, with your access; business rules run</td></tr>
+            <tr><td><code>form.log</code> · <code>scratchpad</code></td><td>A small panel that lists field changes as they happen on the form: values, mandatory, hidden and read-only, whichever script made them. <code>scratchpad</code> lists what the server put in <code>g_scratchpad</code>.</td><td>Read only</td></tr>
+            <tr><td><code>rec.copy</code></td><td>Opens a new form with the values of this record. Left out: number, state, approval, system and read-only fields, and what does not fit in an address; the message names what was left out.</td><td>Nothing is saved until you save the new form</td></tr>
+            <tr><td><code>attach.paste</code> · <code>attach.view</code></td><td>Paste a screenshot or file as an attachment of the record; look at its attachments, with a preview of images and text files.</td><td>Attaches after you choose Attach, with your access</td></tr>
+            <tr><td><code>list.addcol [fields]</code> · <code>list.click</code></td><td>Show more fields on the open classic list (<code>caller_id.email</code> works too), on this page only; <code>list.copy</code> includes them. <code>list.click</code>: a click on a cell copies its text instead of opening the record, until you turn it off.</td><td>Read only</td></tr>
+            <tr><td><code>us.manage</code> · <code>us.check</code> · <code>us.warn</code></td><td>The update set manager and the check of one update set, both on the <a href="#releases">Releases</a> page. <code>us.warn</code> turns the edit warning on or off: a message on a configuration record that also has a change in another open update set, with the set and the person.</td><td>Admin and power role to manage; the warning is your own preference, off by default</td></tr>
+            <tr><td><code>imp.group [group]</code> · <code>elevate</code></td><td>Impersonate a member of a group; open ServiceNow's own dialog to elevate a role.</td><td>Power role and confirmation; ServiceNow's dialog decides</td></tr>
+            <tr><td><code>domain [name]</code> · <code>lang [name]</code> · <code>tx.cancel</code></td><td>Switch the domain or the language of your session, or cancel the transactions your session is running.</td><td>Your session; the switches work like ServiceNow's own pickers</td></tr>
+            <tr><td><code>list.sysids</code> · <code>list.sysidcol</code> · <code>list.count</code></td><td>On a classic list: copy the sys_ids of the selected rows (or of every row on the page), show or hide a sys_id column on the list (click a sys_id to copy it), or count the records that match its filter.</td><td>Read only</td></tr>
+            <tr><td><code>debug.all</code> · <code>debug.br</code> · <code>debug.security</code> · <code>debug.sql</code> · <code>debug.log</code> · <code>debug.off</code></td><td>The platform's session debug (System Diagnostics &gt; Session Debug): turns on everything, business rules, security, SQL or log statements, and opens the script debugger window, whose session log shows the output. <code>debug.off</code> turns it all off.</td><td>Your session only</td></tr>
+            <tr><td><code>perf</code></td><td>The app's own work on this page: time per job, the longest run and the requests it sent. Every repeated job has a 16 ms budget and runs less often while it is over it.</td><td>Read only</td></tr>
+            <tr><td><code>ws.link</code></td><td>Copies a launcher link (<code>/x_iau_app_open.do?target=...</code>) that opens this Workspace page with the app loaded, to share or keep. Optional: see <a href="#workspaces">How it reaches Workspaces</a>.</td><td>Read only</td></tr>
+            <tr><td><code>env</code></td><td>Opens the settings at your instance label text and color.</td><td>User</td></tr>
+            <tr><td><code>access [user] [field]</code></td><td>Why a user can or cannot read, write, create or delete this table, record or field. Lists the ACLs in the order the platform matches them, with each one's roles, <em>applies to</em> and condition checked for that user, says which ACL decides, and lists the query business rules that can hide records. For yourself it also shows the platform's own answer. Scripts and conditions that use the user only run in their session: <code>debug.security</code>, then <code>imp</code>. Also in the field details (<em>Who can read or change it</em>). Not the same as <code>acl</code>, which lists a table's ACLs.</td><td>Read only; needs the right to read ACLs (admin, security_admin)</td></tr>
+            <tr><td><code>us.add</code></td><td>Adds the current record, or the selected rows of a classic list (up to 100), to the current update set, after asking. Warns about the Default update set. Uses the global helper <code>x_iau_app_UpdateSets</code>.</td><td>Admin and power role, confirmation</td></tr>
+            <tr><td><code>diff</code></td><td>Compares a configuration record with each of its versions, field by field (for scripts, the lines that changed), with a link to the platform's compare page. Data records keep no versions: see the audit history.</td><td>Read only</td></tr>
+            <tr><td><code>sysid &lt;sys_id&gt;</code></td><td>Finds the record a sys_id belongs to: application files first, then common tables, then every base table.</td><td>Read only, respects ACLs</td></tr>
+            <tr><td><code>code [text]</code></td><td>Platform code search across all scopes, with the matching line.</td><td>Read only</td></tr>
+            <tr><td><code>status</code> · <code>us.switch</code> · <code>scope.switch</code></td><td>Show or change the current update set and application scope. The icon at the end of an update set, or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> <kbd>Enter</kbd>, opens it in a new tab without switching.</td><td>Session only</td></tr>
+            <tr><td><code>imp [name]</code> · <code>unimp</code></td><td>Impersonate a user and end impersonation.</td><td>Power role, confirmation</td></tr>
+            <tr><td><code>script</code></td><td>Background-script runner with scope and recent scripts. Posts to Scripts - Background in a new tab. Off until an admin sets <code>x_iau_app.script_runner.enabled</code> to <code>true</code>.</td><td>Power role, confirmation, logged, can be turned off</td></tr>
+            <tr><td><code>cache</code> · <code>logout</code></td><td>Flush the system cache, log out.</td><td>Confirmation</td></tr>
+            <tr><td><code>threads</code> <code>sessions</code> <code>nodes</code> <code>upgrades</code> <code>imp.log</code></td><td>Platform diagnostics pages.</td><td>Read only</td></tr>
+          </tbody>
+        </table></div>
+        <div class="callout warn"><span class="tag">Careful</span><p>The script runner executes immediately with your full rights, like Scripts - Background. The palette shows the script and asks before running, and writes a warning to the <strong>system log</strong> first, with your user name, the scope and the script. Find every run under <strong>Instance Administrator Utilities &gt; Script Run Log</strong>, which lists those log entries. Turn it off with the property <code>x_iau_app.script_runner.enabled</code>.</p></div>
+      </section>
+
+      <!-- ============================ DIAGNOSTICS ============================ -->
+      <section id="diagnostics">
+        <h2>Diagnostics<a class="anchor" href="#diagnostics" aria-label="Link to Diagnostics">#</a></h2>
+        <p>A page of its own (<code>x_iau_app_diagnostics.do</code>, also in the application menu) with five tabs: Errors, Code, Field, Best practices and Rules. It reads with your own access through the Table API: nothing is changed on the instance, except the settings you save in the Rules tab, and nothing is sent anywhere else.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Command</th><th>What it does</th><th>Safety</th></tr></thead>
+          <tbody>
+            <tr><td><code>log.scan [hours]</code></td><td><strong>Errors.</strong> Reads the system log (errors, and warnings unless you turn them off) and the other places errors land: failed flows, outbound REST calls that returned 4xx or 5xx, MID Server (ECC) errors, emails that could not be sent, import rows in error and failed ATF tests. The same error is grouped into one card, whatever its sys_ids, numbers and times, and the copies the platform logs twice are folded in. Cards are ranked Critical, High, Medium, Low, then by count, each with the likely cause, how to fix it, and links: the script and line named in the error, the entries, and for an unknown field in a query, who uses that field. The platform's own background noise (usage analytics, licensing caches, cleanup jobs) is hidden unless you ask for it. <em>Hide</em> keeps an error out of your view in this browser.</td><td>Read only</td></tr>
+            <tr><td><code>lint</code></td><td><strong>Code, one record.</strong> On a script form in the classic UI (business rule, script include, client script, UI action, UI policy, scheduled or fix script, REST resource, widget, ACL...), checks the code as it is on the form, saved or not: the findings are underlined in the script editor (hover for the reason) and listed in a side panel, with what to do instead, links to ServiceNow's docs and a click to go to the line. The same check is on the <em>Check code</em> button at the end of the script editor's toolbar. Elsewhere, opens the Code tab for the record's saved version, with the code and line numbers.</td><td>Read only</td></tr>
+            <tr><td><code>lint.app [scope]</code></td><td><strong>Code, a whole application.</strong> The same checks on every script of your current scope or the one named, with a summary per finding. In the global scope only the scripts changed in the last 30 days are checked (or a period you choose).</td><td>Read only</td></tr>
+            <tr><td><code>field.who &lt;[table.]field&gt;</code></td><td><strong>Field.</strong> Everything that sets, controls or reads a field, on the table and the tables it extends: the dictionary entry and overrides (defaults, calculations), business rules (scripts, conditions and "Set field values"), client scripts, UI policies and their actions, data policies, UI actions, ACLs, templates, import field maps and transform scripts, notifications, and script includes that name both the table and the field. Each with when it runs and the matching lines. Flows are not searched. Also linked from field details.</td><td>Read only</td></tr>
+            <tr><td><code>lint.rules</code></td><td><strong>Rules.</strong> Every rule of the code checks, by category (ServiceNow, JavaScript, Readability), with its level (Error, Warning, Suggestion or Off), what it applies to and its references, plus the formatting options: indentation (like the rest of the script, tabs or spaces, and how many), longest line, deepest nesting, longest function, empty lines in a row and quotes. <em>Try the rules</em> checks any code as you change them. <em>Save for me</em> keeps your settings (user preference <code>iau.lint_rules</code>); admins can save them as the team default (property <code>x_iau_app.lint_rules</code>), which everyone's own settings apply on top of.</td><td>Your preference; the team default needs admin</td></tr>
+            <tr><td><code>practices</code> · Best practices tab</td><td><strong>The whole instance.</strong> Checks your records (global records you made, and x_ and u_ applications), or every record, grouped by area: <em>Security</em> (the system properties of ServiceNow's security hardening guide that differ from the recommended value, ACLs that let every signed-in user in, scripted REST resources that need no sign-in, the number of admins), <em>Server logic</em> (business rules on Global), <em>Forms and the browser</em> (client scripts on Global or without "Isolate script", global UI scripts), <em>Performance</em> (query business rules, scheduled scripts every few minutes), <em>Data and integrations</em> (transform maps with no coalesce field), <em>Development process</em> (old open update sets, changes in a Default update set) and <em>Code</em> (the script checks on your scripts changed in the last 90 days). Each finding says why it matters, what to do and links to ServiceNow's docs.</td><td>Read only</td></tr>
+          </tbody>
+        </table></div>
+        <p>Every finding links to the ServiceNow documentation page about it. The links and the security settings come from ServiceNow's documentation in Markdown (github.com/ServiceNow/ServiceNowDocs); <code>npm run docs:sync</code> refreshes them, and <code>npm run docs:check</code> checks that every linked page still exists: in the repository first, then on www.servicenow.com/docs for pages the repository does not have. It also checks the JavaScript references (ESLint, MDN) and that each ECMAScript section a rule links to exists in that version of the standard.</p>
+        <h3>JavaScript versions and fixes in the editor</h3>
+        <p>Each server script is checked as the JavaScript version ServiceNow runs it as: ECMAScript 2021 (ES12) when its application's JavaScript mode is ES12 or the script's own ES12 switch is on, otherwise ES5 (the global scope's default). ES2015+ syntax (<code>let</code>, arrow functions, template literals...) in an ES5 script is an error that names the feature; advice such as <code>const</code> over <code>var</code> only applies to ES12 scripts. Browser code (client scripts, UI scripts, widgets) runs in the browser, so no version is assumed. Every finding links to its ESLint rule, MDN and the section of the ECMAScript standard of that version, besides ServiceNow's docs where they apply.</p>
+        <p>On a script form, findings that can be fixed have a <em>Fix</em> button; <em>Fix all</em> and <em>Fix formatting</em> fix the whole script, and the editor's light bulb (<kbd>Cmd</kbd>+<kbd>.</kbd> / <kbd>Ctrl</kbd>+<kbd>.</kbd>) offers the same fixes. A fix changes the editor only, as one step that <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes: review it, then save the form. While the panel is open the check runs again as you type; <kbd>Esc</kbd> closes it. Scripts you cannot change get no fixes. Bundled third-party libraries (a license header, or minified code) are left out of the application and Best practices checks.</p>
+        <h3>What the linter checks</h3>
+        <p>Comments and strings are ignored, so a commented-out line is never reported. Server scripts: <code>current.update()</code> in business rules, queries inside loops, field objects pushed into arrays or compared with <code>===</code>, encoded queries built from variables, <code>getRowCount()</code>, queries with no condition or limit, <code>deleteMultiple()</code> or <code>updateMultiple()</code> with no condition, unchecked <code>get()</code>, a single row read without <code>setLimit(1)</code>, <code>gs.log</code> (an error in scoped apps), <code>gs.sleep</code>, <code>setWorkflow(false)</code>, <code>console</code>. Client scripts: <code>GlideRecord</code>, <code>gs</code>, <code>getXMLWait()</code>, <code>getReference()</code> without a callback, DOM access, <code>alert()</code>, onChange scripts without the <code>isLoading</code> check. Everywhere: sys_ids and instance URLs written in the code, <code>eval</code>, empty <code>catch</code> blocks, <code>debugger</code>. Tables and fields named in <code>new GlideRecord('...')</code>, <code>addQuery</code>, <code>getValue</code>, <code>setValue</code> and <code>orderBy</code> are checked against the instance, so a misspelled field is found before it logs "Invalid query detected".</p>
+      </section>
+
+      <!-- ============================ CUSTOM ============================ -->
+      <!-- ============================ RELEASES ============================ -->
+      <section id="releases">
+        <h2>Releases<a class="anchor" href="#releases" aria-label="Link to Releases">#</a></h2>
+        <p>A page of its own (<code>x_iau_app_releases.do</code>, command <code>releases</code>, also in the application menu). It turns update sets that were committed on this instance into one approved parent batch update set, so production retrieves, previews and commits one thing. Use it on the instance production takes its changes from, usually test.</p>
+        <ol class="prose">
+          <li><strong>Create.</strong> A release manager creates the release: name, target date, change request. The app makes the parent update set, named by the property <code>x_iau_app.release.name_template</code>.</li>
+          <li><strong>Add.</strong> Developers (the power role) and release managers choose from a list of complete, committed update sets that are in no other batch or release. A developer can take out only what they added.</li>
+          <li><strong>Check.</strong> The <em>release check</em> looks for records changed in two update sets of the release or in another open update set, missing records, deletions, possible passwords and keys, and changes made to the batch outside this page. <em>Check the code</em> runs the linter on the scripts of the release.</li>
+          <li><strong>Submit.</strong> The release manager submits. Errors of the check block this. The contents get a SHA-256 fingerprint and can no longer change on the page.</li>
+          <li><strong>Approve.</strong> A release approver approves. The contents are read again: if anything changed since submitting, the approval is refused. The parent update set is then set to Complete, with the fingerprint in its description.</li>
+          <li><strong>Production.</strong> Retrieve the completed update sets there as usual, then preview and commit the parent batch with ServiceNow's own buttons. With the app installed on production, the <em>Production</em> tab compares the retrieved batch with the fingerprint that was approved and says <em>Matches</em> or <em>Differs</em>.</li>
+          <li><strong>Deployed.</strong> The release manager marks the release as deployed on the instance where it was made.</li>
+        </ol>
+        <p>A submitted or approved release can go back to open, and any release that is not deployed can be cancelled, both with a reason. The app never retrieves, previews or commits anything on another instance, and stores no credentials of one.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Tab</th><th>Shows</th><th>Needs</th></tr></thead>
+          <tbody>
+            <tr><td>Releases</td><td>The releases and their steps</td><td><code>x_iau_app.user</code> to read; each step its own role</td></tr>
+            <tr><td>Update sets</td><td>The open update sets, yours or everybody's: create, rename, complete, reopen, check, and move changes between sets of the same application (<code>us.manage</code>, <code>us.check</code>). Default and committed update sets, and those of a release, cannot be changed.</td><td>Admin and <code>x_iau_app.power</code></td></tr>
+            <tr><td>Production</td><td>Retrieved batches of releases, compared with what was approved</td><td><code>x_iau_app.release_manager</code> or <code>release_approver</code></td></tr>
+            <tr><td>Audit log</td><td>What was done with the app, from the application log</td><td><code>x_iau_app.auditor</code></td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ REGULATED ============================ -->
+      <section id="regulated">
+        <h2>Regulated environments<a class="anchor" href="#regulated" aria-label="Link to Regulated environments">#</a></h2>
+        <p>One property, <code>x_iau_app.policy.regulated</code>, turns every strict rule on, whatever the other properties say. Only admins can change it, and it is private: no update set can carry another value in, so set it on each instance.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Rule</th><th>Without regulated mode</th><th>In regulated mode</th></tr></thead>
+          <tbody>
+            <tr><td>Commands that change what a user can do or enter: <code>script</code>, <code>imp</code>, <code>imp.group</code>, <code>elevate</code>, <code>fill</code>, <code>form.show</code>, <code>form.edit</code>, <code>form.nomand</code>, <code>form.set</code></td><td>Available to their roles (the script runner only when an admin turned it on)</td><td>Off</td></tr>
+            <tr><td>More commands to turn off</td><td colspan="2">Property <code>x_iau_app.policy.disabled_commands</code>, comma-separated</td></tr>
+            <tr><td>Separation of duties: nobody approves a release they created, submitted, added to or made a change in, admins included</td><td>On; property <code>x_iau_app.release.separation_of_duties</code></td><td>Always on</td></tr>
+            <tr><td>A release needs an approved change request</td><td>Off; property <code>x_iau_app.release.require_change</code></td><td>Always on</td></tr>
+            <tr><td>Update sets made on this instance in a release</td><td>Off; property <code>x_iau_app.release.allow_local_sets</code></td><td>Always off</td></tr>
+            <tr><td>A reason (10 characters or more)</td><td>For returning a release to open and cancelling it</td><td>Also for approving it, marking it as deployed and taking an update set out</td></tr>
+          </tbody>
+        </table></div>
+        <h3>Audit trail</h3>
+        <p>Every action of the app is an entry in ServiceNow's application log (<code>syslog_app_scope</code>), with the app's scope as its source: every step of a release, update set changes made with the app, script runs, impersonation, copied lists, form switches, single-field edits, pasted attachments, cancelled transactions, domain switches and the elevation dialog. ServiceNow records the user and the time itself, and lets nobody edit or delete an entry, admins included. On the server the entry is written <em>before</em> the action and read back; when it is not there, the action does not happen. Auditors read the entries on the Releases page (<code>audit.log</code>).</p>
+        <p>The log is rotated, so entries are gone after some weeks. The approval of a release does not depend on it: the state, the people, the times and the fingerprint are in the description of its parent update set. To keep the entries too, send the log to an archive of your own, for example with ServiceNow's Log Export Service.</p>
+        <h3>Electronic signatures</h3>
+        <p>Approving a release is not an electronic signature. If you need one, ServiceNow's plug-in <a href="https://www.servicenow.com/docs/r/build-workflows/approvals/approval-with-e-signature.html" target="_blank" rel="noopener noreferrer">Approval with e-signature</a> is validated for 21 CFR Part 11 and covers change requests. In regulated mode a release cannot be submitted or approved without an approved change request, so that signature comes first.</p>
+        <div class="callout warn"><span class="tag">Limits</span><p>Whoever may edit update sets can also edit the description that holds a release, and someone who can run scripts as admin can do anything a script can. Approval and the Production tab therefore read the contents again and compare them. Entries marked <em>browser</em> are for actions the platform does in the browser; they are reported by the browser, so a technical user can avoid them. The commands turned off by the policy are off in this app only: ServiceNow's own impersonation and Scripts - Background follow ServiceNow's roles. This app has no certification, and using it does not make an instance compliant with any regulation: have it reviewed against your own controls.</p></div>
+      </section>
+
+      <section id="custom-commands">
+        <h2>Team and custom commands<a class="anchor" href="#custom-commands" aria-label="Link to Team and custom commands">#</a></h2>
+        <p>Commands are merged in this order, and a later source replaces an earlier command with the same name:</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Source</th><th>Stored in</th><th>Who edits it</th></tr></thead>
+          <tbody>
+            <tr><td>Built-in</td><td>The UI Script</td><td>Developers</td></tr>
+            <tr><td>Team</td><td>System property <code>x_iau_app.shared_commands</code></td><td>Admins (<strong>Instance Administrator Utilities &gt; Team Commands</strong>)</td></tr>
+            <tr><td>Personal</td><td>User preference <code>iau.custom_commands</code></td><td>Each user, with <code>:custom</code></td></tr>
+          </tbody>
+        </table></div>
+        <h3>Format</h3>
+        <div class="codeblock"><span class="lang">json</span><button class="copy" type="button" data-copy="json-example">Copy</button><pre id="json-example"><code>[
+  { "cmd": "mytasks", "title": "My open tasks",
+    "table": "task", "query": "active=true^assigned_to=javascript:gs.getUserID()" },
+  { "cmd": "usr", "title": "Find user",
+    "url": "/sys_user_list.do?sysparm_query=nameLIKE{arg}" },
+  { "cmd": "fields", "title": "Fields of this table", "hint": "[table]",
+    "table": "sys_dictionary", "query": "name={0|table}" }
+]</code></pre></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Field</th><th>Required</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>cmd</code></td><td>Yes</td><td>Letters, digits, <code>.</code> <code>_</code> <code>-</code>, max 30. Stored in lower case.</td></tr>
+            <tr><td><code>title</code></td><td>No</td><td>Max 80 characters. Defaults to <code>cmd</code>.</td></tr>
+            <tr><td><code>table</code> / <code>url</code></td><td>One of them</td><td>A table name, or a relative path starting with a single <code>/</code>.</td></tr>
+            <tr><td><code>query</code></td><td>No</td><td>Encoded query used with <code>table</code>. Max 1000 characters.</td></tr>
+            <tr><td><code>isNew</code></td><td>No</td><td>With <code>table</code>: open a new record form.</td></tr>
+            <tr><td><code>hint</code></td><td>No</td><td>Argument hint. Max 40 characters.</td></tr>
+          </tbody>
+        </table></div>
+        <h3>Validate your JSON</h3>
+        <p>Same rules as the palette and the server (<code>IAUService.validateCommands</code>).</p>
+        <div class="validator">
+          <label for="validator-input" class="ref-count">commands.json</label>
+          <textarea id="validator-input" spellcheck="false">[
+  { "cmd": "p1", "title": "P1 incidents for a group", "table": "incident",
+    "query": "active=true^priority=1^assignment_group.nameLIKE{arg}", "hint": "&lt;group name&gt;" },
+  { "cmd": "fields", "title": "Fields of this table", "hint": "[table]",
+    "table": "sys_dictionary", "query": "name={0|table}" }
+]</textarea>
+          <div class="bar">
+            <button class="btn" type="button" id="validate-btn">Validate</button>
+            <button class="btn ghost" type="button" id="load-to-demo">Add to the demo palette</button>
+            <div class="result" id="validator-result" aria-live="polite" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ WORKSPACES ============================ -->
+      <section id="workspaces">
+        <h2>Classic UI, Workspaces and portals<a class="anchor" href="#workspaces" aria-label="Link to Classic UI, Workspaces and portals">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Capability</th><th>Classic UI</th><th>Workspaces</th><th>Portals</th></tr></thead>
+          <tbody>
+            <tr><td>Palette and tools</td><td>Always, while the master switch is on; also on classic pages inside the Next Experience shell</td><td>Always, while the master switch is on</td><td>Once an admin has run <em>Load in portals</em>, for users who have used the app on a desktop page in that browser</td></tr>
+            <tr><td>Technical names, <code>tn</code></td><td>Forms, choices, lists, table links</td><td>Form labels, choices and list columns (switch <em>Technical names in Workspaces</em>)</td><td>Variable and field labels and choice values (switch <em>Technical names in portals</em>)</td></tr>
+            <tr><td><code>fill</code></td><td>Forms, lists of references included</td><td>Forms: text, choices, references, lists, dates and checkboxes</td><td>Catalog items, record producers and forms; never submits</td></tr>
+            <tr><td>Field details (double-click a label)</td><td>Yes</td><td>Yes, while technical names are shown</td><td>Yes: variables and fields, with a link to the variable's definition</td></tr>
+            <tr><td>Catalog item links</td><td colspan="2">Not applicable</td><td>A link to the record of the catalog item, record producer or order guide next to its title, and at the corner of the item under the pointer in lists of items (switch <em>Catalog item links in portals</em>, off by default; command <code>tn.items</code>)</td></tr>
+            <tr><td>Widget names</td><td colspan="2">Not applicable</td><td>A small link with the widget id, to the widget editor, at the corner of the widget under the pointer; it floats over the page so the layout never changes (switch <em>Widget links in portals</em>, off by default; command <code>tn.widgets</code>)</td></tr>
+            <tr><td>Form, list and debug tools</td><td><code>form.*</code>, <code>list.*</code>, <code>debug.*</code>, <code>rec.info</code></td><td><code>rec.info</code>, <code>debug.*</code></td><td><code>rec.info</code>, <code>debug.*</code></td></tr>
+            <tr><td>Scope and update set in the header</td><td colspan="2">Yes, right of the search field in the Next Experience header (switch <em>Scope and update set in the header</em>)</td><td>No: portals have their own header</td></tr>
+            <tr><td>Current page context</td><td>Forms and lists</td><td>Record pages (<code>/record/&lt;table&gt;/&lt;sys_id&gt;</code>)</td><td>The record of the page (<code>?table=...&amp;sys_id=...</code>, the ticket and form pages), the catalog item, or the record of a form widget</td></tr>
+            <tr><td>Results open in</td><td>A new tab; <kbd>Shift</kbd> <kbd>Enter</kbd> opens them in this tab (keeping the Next Experience header)</td><td>A new tab</td><td>A new tab</td></tr>
+            <tr><td>Colors</td><td colspan="3">The instance theme's colors and its light or dark mode by default, for the palette and this documentation; or the system setting, light or dark (choice <em>Colors</em>). The header rows use the header's own colors.</td></tr>
+          </tbody>
+        </table></div>
+        <h3>How it reaches Workspaces</h3>
+        <p>Workspaces do not load Global UI Scripts, and ServiceNow has no setting that adds a script to every Workspace. The Next Experience shell, though, is a single-page app: moving from a classic page to a Workspace in the same tab does not reload the browser window. So when a classic page opens inside the shell (any <code>/now/nav/ui/classic/...</code> page), the palette also loads itself once into the shell's top window. From there it keeps running when you open a Workspace from the <strong>Workspaces</strong> menu, and it draws the header buttons.</p>
+        <p>Workspace links you open in a <strong>new tab</strong> from a page where the app runs (<kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click, middle-click, or a link that opens a new tab) go through the launcher page on their own: it opens the Workspace inside the shell with the app loaded. Nothing to set up.</p>
+        <div class="callout note"><span class="tag">Note</span><p>Only a Workspace that is the first page of a tab without passing through the app (an address typed or pasted in the browser, a browser bookmark, a link in an email) starts without it: ServiceNow loads no UI Scripts in Workspaces and gives apps no hook to run in them. In that tab, any of these loads it: open a classic page once (for example from the <strong>All</strong> menu); open the launcher link <code>/x_iau_app_open.do?target=/now/sow/home</code> instead (command <code>ws.link</code> copies one for the page you are on); or click the bookmarklet below. None of them is needed for normal use.</p></div>
+        <div class="callout note"><span class="tag">Note</span><p><strong>Home after signing in</strong> is a Next Experience page too, so the palette keys do nothing there until a classic page (a list or a form) has opened in that tab. To have the palette from the very first page, start your session from the launcher link <code>/x_iau_app_open.do?target=/now/nav/ui/home</code>, for example as your bookmark for the instance: signing in brings you back to it.</p></div>
+        <h3>Bookmarklet</h3>
+        <p>Drag this link to your bookmarks bar, then click the bookmark on any Workspace page to load the utilities there. It loads the same app script, and the app's REST API still checks your role.</p>
+        <p><a class="bookmarklet" id="iau-bookmarklet" href="javascript:(function(){if(window.InstanceAdminUtilities||window.__iauPaletteLoaded)return;var s=document.createElement('script');s.src='/x_iau_app.iau_command_palette.jsdbx?c='+Date.now();document.head.appendChild(s);})();">Instance Admin Utilities</a> <span class="muted">Drag me to the bookmarks bar.</span></p>
+        <div class="callout warn"><span class="tag">Note</span><p>Workspace names are added by setting the <code>label</code> and <code>choices</code> properties of the form field components, checked every 0.7 seconds while the page is visible (one pass takes about 2 ms). Nothing is saved to the record and the form is not marked as changed. Components built differently, such as custom Workspace components, keep their own labels.</p></div>
+        <h3>How it reaches portals</h3>
+        <p>Portal pages load only the scripts their theme lists as JS includes, so the loader has to be one of them. <em>Load in portals</em> in <a href="#setup">Setup check</a> does that once for every theme a portal uses: it creates a JS include that loads the loader by its URL and adds that include to each theme (in your current global update set). The loader itself stays a Desktop UI Script: the platform allows nothing else for Global UI Scripts. The URL carries the loader's last update, so after the loader changes the Setup check shows <em>Out of date</em>: click <em>Update portals</em>. <em>Remove from portals</em> undoes it all.</p>
+        <p>Portal pages have no client-side roles, so they cannot check who may use the app. The loader therefore remembers, on desktop pages, which user passed the role check, and on a portal page it loads the palette only for that user. Portal end users never load the app or call its REST API. If the palette is missing on a portal, open any desktop page once in the same browser.</p>
+        <div class="callout warn"><span class="tag">Note</span><p>Portal names are added by changing the label and choice labels of each form field in the page's own form model (<code>g_form.setLabelOf</code>), checked every 0.7 seconds. Nothing is submitted or saved. Widgets that draw their own forms keep their own labels.</p></div>
+      </section>
+
+      <!-- ============================ COMMANDS ============================ -->
+      <section id="commands">
+        <h2>All commands<a class="anchor" href="#commands" aria-label="Link to All commands">#</a></h2>
+        <p><code>[table]</code> means optional on a form or list. Rows marked <span class="pill p-later">asks</span> ask before running; <span class="pill p-next">power</span> needs the power role.</p>
+        <div class="ref-tools">
+          <input id="ref-filter" type="search" placeholder="Filter by command, title or table" aria-label="Filter commands">
+          <span class="ref-count" id="ref-count"></span>
+        </div>
+        <div class="cat-chips" id="cat-chips" aria-label="Category filter"></div>
+        <div class="table-wrap"><table id="ref-table">
+          <thead><tr><th>Command</th><th>Description</th><th>Arguments</th><th>Opens</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ CONFIG ============================ -->
+      <section id="configuration">
+        <h2>Configuration<a class="anchor" href="#configuration" aria-label="Link to Configuration">#</a></h2>
+        <h3>System properties</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Property</th><th>Default</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>x_iau_app.shared_commands</code></td><td><code>[]</code></td><td>Team commands (JSON)</td></tr>
+            <tr><td><code>x_iau_app.script_runner.enabled</code></td><td><code>false</code></td><td>Allow the background-script runner. Off by default: an admin turns it on.</td></tr>
+            <tr><td><code>x_iau_app.sysid_search.extra_tables</code></td><td>empty</td><td>Extra tables for the quick sys_id lookup, comma-separated</td></tr>
+            <tr><td><code>x_iau_app.lint_rules</code></td><td><code>{}</code></td><td>The team's code check settings (JSON: rule levels and formatting options), set from the Diagnostics page's Rules tab. Each user's own settings apply on top.</td></tr>
+            <tr><td><code>x_iau_app.policy.regulated</code></td><td><code>false</code></td><td><a href="#regulated">Regulated mode</a></td></tr>
+            <tr><td><code>x_iau_app.policy.disabled_commands</code></td><td>empty</td><td>Commands nobody can use, comma-separated</td></tr>
+            <tr><td><code>x_iau_app.release.separation_of_duties</code></td><td><code>true</code></td><td>Nobody approves a release they worked on</td></tr>
+            <tr><td><code>x_iau_app.release.require_change</code></td><td><code>false</code></td><td>A release needs an approved change request of this instance</td></tr>
+            <tr><td><code>x_iau_app.release.allow_local_sets</code></td><td><code>false</code></td><td>Releases also take update sets made on this instance</td></tr>
+            <tr><td><code>x_iau_app.release.name_template</code></td><td><code>{number} {name}</code></td><td>Name of the parent update set: <code>{number}</code>, <code>{name}</code>, <code>{date}</code>, <code>{change}</code></td></tr>
+          </tbody>
+        </table></div>
+        <h3>Script constants</h3>
+        <p>The frozen <code>CONFIG</code>, <code>QUERY</code> and <code>CATEGORY</code> objects at the top of <code>iau_command_palette</code> hold preference names, limits, storage keys and timings. Add built-in commands with <code>listCommand</code>, <code>newRecordCommand</code>, <code>urlCommand</code> or <code>toolCommand</code>.</p>
+        <div class="callout warn"><span class="tag">Rule</span><p>Do not use JavaScript template literals in UI Scripts. ServiceNow's <code>.jsdbx</code> processor treats a dollar sign followed by a brace as its own expression and removes it before the browser sees the code.</p></div>
+      </section>
+
+      <!-- ============================ APP FILES ============================ -->
+      <section id="app-files">
+        <h2>Application files<a class="anchor" href="#app-files" aria-label="Link to Application files">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Type</th><th>Name</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td>UI Script</td><td><code>x_iau_app.iau_command_palette</code></td><td>Palette, technical names and tools</td></tr>
+            <tr><td>UI Script (global scope)</td><td><code>iau_loader</code></td><td>Loads the palette on every page</td></tr>
+            <tr><td>Script Include (global scope)</td><td><code>x_iau_app_UpdateSets</code></td><td>The update set changes a scoped app may not make: <code>us.add</code>, the update set manager and the batches of releases. Checks the roles itself.</td></tr>
+            <tr><td>UI Script</td><td><code>x_iau_app.iau_docs_content</code></td><td>This documentation</td></tr>
+            <tr><td>UI Page</td><td><code>docs</code>, opened at <code>x_iau_app_docs.do</code></td><td>Hosts the documentation</td></tr>
+            <tr><td>UI Script</td><td><code>x_iau_app.iau_diagnostics</code></td><td>The Diagnostics page: log scan, linter, field uses</td></tr>
+            <tr><td>UI Script</td><td><code>x_iau_app.iau_acorn</code></td><td>The JavaScript parser of the code checks (acorn, MIT)</td></tr>
+            <tr><td>UI Page</td><td><code>diagnostics</code>, opened at <code>x_iau_app_diagnostics.do</code></td><td>Hosts <a href="#diagnostics">Diagnostics</a></td></tr>
+            <tr><td>UI Script, UI Page</td><td><code>x_iau_app.iau_releases</code>, <code>x_iau_app_releases.do</code></td><td><a href="#releases">Releases</a></td></tr>
+            <tr><td>Script Includes</td><td><code>IAUReleases</code>, <code>IAUGovernance</code></td><td>Releases and the update set manager; the policy and the audit trail</td></tr>
+            <tr><td>Script Include</td><td><code>IAUService</code></td><td>Config, validation, sys_id lookup, script-run audit</td></tr>
+            <tr><td>Scripted REST API</td><td><code>/api/x_iau_app/iau</code></td><td>Sixteen resources, see <a href="#rest-api">REST API</a></td></tr>
+            <tr><td>Roles</td><td><code>x_iau_app.user</code>, <code>.power</code>, <code>.release_manager</code>, <code>.release_approver</code>, <code>.auditor</code></td><td>See <a href="#access">Roles and switches</a></td></tr>
+            <tr><td>System properties</td><td>10</td><td>See <a href="#configuration">Configuration</a></td></tr>
+            <tr><td>Application menu</td><td>Instance Administrator Utilities</td><td>Documentation, Diagnostics, Releases, Team Commands, Properties, Script Run Log (system log entries), ATF Tests, UI Scripts. All but Documentation, Diagnostics and Releases are for admins; Script Run Log needs admin because it reads the system log.</td></tr>
+            <tr><td>ATF suite</td><td>Instance Administrator Utilities</td><td>See <a href="#testing">ATF test suite</a></td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ REST ============================ -->
+      <section id="rest-api">
+        <h2>REST API<a class="anchor" href="#rest-api" aria-label="Link to REST API">#</a></h2>
+        <p>Base path <code>/api/x_iau_app/iau</code>. Session or basic authentication. Errors return <code>{ "result": { "error": { "message": "..." } } }</code>.</p>
+        <div class="api"><header><span class="fn">GET</span> /config</header><div class="body"><p>Team commands (validated), <code>sharedCommandErrors</code>, <code>scriptRunnerEnabled</code>, <code>hasPowerRole</code>, <code>version</code>. Needs <code>x_iau_app.user</code>.</p></div></div>
+        <div class="api"><header><span class="fn">GET</span> /sysid/{sys_id}?deep=true</header><div class="body"><p>Returns <code>matches: [{ table, tableLabel, display, source }]</code> and <code>searchedTables</code>. <code>deep=true</code> also scans every base table (15 second budget). Uses <code>GlideRecordSecure</code>. 400 for a malformed sys_id.</p></div></div>
+        <div class="api"><header><span class="fn">GET</span> /version</header><div class="body"><p>Returns <code>{ version, cacheKey }</code>. The platform caches <code>.jsdbx</code> files for a year, so the global loader adds <code>cacheKey</code> to the palette URL. It keeps the last key in the browser and loads the palette straight away, then checks this endpoint in the background, at most once a minute.</p></div></div>
+        <div class="api"><header><span class="fn">POST</span> /script_runs</header><div class="body"><p>Body <code>{ "script": "...", "scope": "global" }</code>. Writes a warning to the system log (source <code>x_iau_app</code>, message starting <code>[Instance Admin Utilities] Script run</code>, scripts over 8,000 characters shortened) and returns <code>{ scopeSysId }</code> (201). 403 without the power role or when the runner or the policy is off, 400 for an unknown scope or a script over 60,000 characters.</p></div></div>
+        <div class="api"><header><span class="fn">GET</span> /access · <span class="fn">POST</span> /update_set_records</header><div class="body"><p>The access check and <code>us.add</code>, for the power role.</p></div></div>
+        <div class="api"><header><span class="fn">GET POST</span> /releases, /releases/{sys_id}, /releases/{sys_id}/{action}</header><div class="body"><p>List, read, create and move a release on; the actions are the steps of the <a href="#releases">Releases</a> page, each with its role. <code>GET /release_candidates</code> lists the update sets that can join, <code>GET /release_incoming</code> the retrieved batches.</p></div></div>
+        <div class="api"><header><span class="fn">GET POST</span> /update_sets, /update_sets/{action}</header><div class="body"><p>The update set manager. Needs admin and the power role.</p></div></div>
+        <div class="api"><header><span class="fn">GET POST</span> /audit</header><div class="body"><p><code>GET</code>: the audit entries, newest first, a hundred per <code>page</code> (auditor role). <code>POST</code>: an action of the browser, from a fixed list.</p></div></div>
+      </section>
+
+      <!-- ============================ SECURITY ============================ -->
+      <section id="security">
+        <h2>Security<a class="anchor" href="#security" aria-label="Link to Security">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Area</th><th>Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td>Access</td><td>Client checks <code>x_iau_app.user</code>. On the server, a REST ACL admits only users of the app, and each handler checks the roles again.</td></tr>
+            <tr><td>Risky tools</td><td>Impersonation and the script runner need <code>x_iau_app.power</code> and a confirmation. Cache flush and logout ask first. The safe button has focus.</td></tr>
+            <tr><td>Audit</td><td>Script runner: a system log warning with the user, scope and script, written before the script runs, and every other action in the <a href="#regulated">audit trail</a>, both in ServiceNow's log, where nobody can edit or delete an entry. Impersonation: also the platform's impersonation log (<code>imp.log</code>).</td></tr>
+            <tr><td>Output</td><td>All text is written with <code>textContent</code>, never <code>innerHTML</code>.</td></tr>
+            <tr><td>Policy</td><td><a href="#regulated">Regulated mode</a> and a list of commands to turn off, set by admins, kept out of update sets, checked in the browser and, where the server does the work, on the server.</td></tr>
+            <tr><td>Commands</td><td>Custom and team URLs must be same-origin relative paths. <code>^</code> is removed from typed arguments.</td></tr>
+            <tr><td>sys_id lookup</td><td><code>GlideRecordSecure</code>, so users only find records they can read.</td></tr>
+            <tr><td>Global scope</td><td>Runs in a strict-mode IIFE. The only globals are the frozen <code>window.InstanceAdminUtilities</code> test API and a read-only "already loaded" flag.</td></tr>
+            <tr><td>Next Experience top window</td><td>Loaded there only from a classic page of the same origin, or by the bookmarklet. That window has no roles in the browser, so the palette starts only after <code>GET /config</code> confirms <code>x_iau_app.user</code>.</td></tr>
+          </tbody>
+        </table></div>
+              <p><strong>Privacy.</strong> The app sends nothing outside the instance: no analytics, no telemetry, no calls to other sites. Every request goes to the instance you are on, as you. Settings are your own user preferences; caches stay in your browser's storage. <code>report</code> only copies text to your clipboard.</p>
+      </section>
+
+      <!-- ============================ TESTING ============================ -->
+      <section id="testing">
+        <h2>ATF test suite<a class="anchor" href="#testing" aria-label="Link to ATF test suite">#</a></h2>
+        <p>The suite <strong>Instance Administrator Utilities</strong> covers every feature. Server tests use <em>Run Server Side Script</em>. Browser tests open a real form or list and use <em>Run UI Test Script</em>, which drives the palette with the keyboard and checks the page. No test uses the palette to switch the update set, impersonate, flush the cache or run a script: those tests stop at the confirmation step. Test 16 creates a user without roles and lets ATF impersonate it, to check that access is denied. ATF rolls back the test data afterwards.</p>
+        <div class="table-wrap"><table id="atf-table">
+          <thead><tr><th>Test</th><th>Type</th><th>Checks</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <p>Run it from <strong>Instance Administrator Utilities &gt; ATF Tests</strong>. Browser tests need the client test runner open in another tab and the property <code>sn_atf.runner.enabled</code> set to <code>true</code>.</p>
+      </section>
+
+      <!-- ============================ TROUBLESHOOTING ============================ -->
+      <section id="troubleshooting">
+        <h2>Troubleshooting<a class="anchor" href="#troubleshooting" aria-label="Link to Troubleshooting">#</a></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Symptom</th><th>Fix</th></tr></thead>
+          <tbody>
+            <tr><td>Nothing happens anywhere</td><td>Check <a href="#setup">Setup check</a>: the global loader must exist and be active, and you need <code>x_iau_app.user</code> or admin.</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>/</kbd> does nothing</td><td>The master switch is off: press <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>K</kbd> and turn on <em>Instance Administrator Utilities</em>. If <kbd>/</kbd> needs <kbd>Shift</kbd> on your keyboard, include it (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>7</kbd>), or use <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>K</kbd>.</td></tr>
+            <tr><td><kbd>Cmd</kbd> <kbd>/</kbd> does nothing in Safari</td><td>Safari uses it to show or hide the status bar and never passes it to the page. Use <kbd>Option</kbd> <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>/</kbd>.</td></tr>
+            <tr><td>Old behaviour after an update</td><td>The loader checks for a new version at most once a minute and uses it from the next page, in every tab. Reload the page once more. In the Next Experience shell, reload the whole window to refresh its top-window copy.</td></tr>
+            <tr><td>The palette keys do nothing on Home after signing in</td><td>No classic page has opened in that tab yet, and Home loads no UI Scripts. Open any list or form once, or start from the launcher link <code>/x_iau_app_open.do?target=/now/nav/ui/home</code> (see <a href="#workspaces">Workspaces and portals</a>).</td></tr>
+            <tr><td>No technical names in a Workspace</td><td>Turn on <em>Technical names in Workspaces</em>. If the Workspace was the first page of the tab (typed address, browser bookmark, email link), open a classic page in that tab once, open it through the launcher link (<code>ws.link</code>), or use the <a href="#workspaces">bookmarklet</a>.</td></tr>
+            <tr><td>Nothing on a portal page</td><td>An admin runs <em>Load in portals</em> in <a href="#setup">Setup check</a> (once for the instance). Then open any desktop page once in this browser, so the loader knows you passed the role check, and reload the portal page.</td></tr>
+            <tr><td><code>fill</code> leaves a field empty</td><td>The toast lists the fields it could not fill: see <a href="#tools">fill</a> for the kinds it skips. Fill them by hand.</td></tr>
+            <tr><td>Scope and update set not in the header</td><td>Turn on <em>Scope and update set in the header</em>. The rows hide when the window is narrower than 1,000 pixels, and the globe button comes back.</td></tr>
+            <tr><td>The globe button is gone</td><td>The header rows take its place while <em>Scope and update set in the header</em> is on: click a row to switch the scope or update set. Turn the switch off to get the globe back (for example for the domain picker).</td></tr>
+            <tr><td>Team commands missing</td><td><code>GET /config</code> returns <code>sharedCommandErrors</code> for invalid JSON in the property.</td></tr>
+            <tr><td><code>imp</code> or <code>script</code> says it needs a role</td><td>Grant <code>x_iau_app.power</code>.</td></tr>
+            <tr><td><code>unimp</code> cannot end impersonation</td><td>It only ends impersonation started from the palette. Use the user menu in the header otherwise.</td></tr>
+            <tr><td>Console messages</td><td>Look for <code>[Instance Admin Utilities]</code>.</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ============================ LIMITATIONS ============================ -->
+      <section id="limitations">
+        <h2>Known limitations<a class="anchor" href="#limitations" aria-label="Link to Known limitations">#</a></h2>
+        <ul class="prose">
+          <li>In Workspaces, technical names cover form fields, choices and list columns, not the record header or custom components.</li>
+          <li>A Workspace that is the first page of a tab without passing through the app (typed address, browser bookmark, email link) starts without the utilities: the platform loads no UI Scripts in Workspaces and has no hook for apps to run there. One classic page in that tab, the launcher link (<code>ws.link</code>) or the bookmarklet loads them. New tabs opened from a page with the app use the launcher on their own.</li>
+          <li>Home after signing in is such a page: the palette keys work once a classic page has opened in the tab, or from the start through <code>/x_iau_app_open.do?target=/now/nav/ui/home</code>.</li>
+          <li>UI action links cover UI actions and declarative actions. <em>Follow</em> and <em>Discuss</em> are built into the form header by the platform and are not UI actions, so they have no link; nor do the actions inside a Workspace's <em>More actions</em> menu, which carry nothing that identifies them.</li>
+          <li>The header rows rely on the Next Experience header layout. If a release changes it, they are not shown and nothing else is affected. While they are shown the search field is a little narrower (190 pixels) to make room.</li>
+          <li>On portals, technical names and <code>fill</code> cover forms built on the portal form model (catalog items, record producers, the form widget), not widgets that draw their own fields.</li>
+          <li>The form switches (<code>form.show</code>, <code>form.edit</code>, <code>form.nomand</code>) and <code>form.values</code> work on classic and Workspace forms. Portal forms keep their own rules.</li>
+          <li>UI Builder and Workflow Studio (Flow Designer) use their own shells, so the launcher cannot open them with the app: it offers a button that opens them in a new tab and loads the app there. Opened any other way, they start without the app. In Flow Designer, names cover input labels and data pills, not the items of the data panel.</li>
+          <li>Releases: retrieving a release from one instance to another could not be tested, because only one instance was available. The fingerprint assumes that retrieval keeps each change's contents as they are; committing did so for the update sets checked. If a batch shows as <em>Differs</em> although nothing was changed, please report it.</li>
+          <li>A release holds at most 75 update sets; a batch counts as one. Releases and audit entries belong to the instance, not to a domain. <code>domain</code> and <code>lang</code> were only tried on an instance with one domain and one language.</li>
+          <li>There is no command to switch the node: the cookie that chooses it is not open to scripts in the browser.</li>
+          <li><code>scratchpad</code>, <code>list.addcol</code> and <code>list.click</code> are for classic pages.</li>
+          <li>Messages, commands and documentation are in English only.</li>
+          <li><code>list.copy</code> copies the rows of the page shown (or the selected rows), not every record of the filter. <code>rl</code> counts lists from a defined relationship only when the page has loaded them.</li>
+          <li>Time filters (<code>-c3d</code>, <code>-u2h</code>) work on commands that open a list.</li>
+          <li>Command shortcuts are matched by the key's position on the keyboard, like the palette shortcut, and do not work while the focus is in a field that keeps the keys for itself.</li>
+          <li>The instance label shows in the top window: on classic pages inside the Next Experience it is drawn once, by the shell around them.</li>
+          <li>A recorded palette shortcut is matched by the key's position on the keyboard; the settings show the key's US name.</li>
+          <li>List titles are matched to lists by position on pages with many related lists.</li>
+          <li>Copy tools need the browser's clipboard permission. Some managed browsers block it.</li>
+          <li>The script runner relies on Scripts - Background (<code>/sys.scripts.do</code>). If your instance requires role elevation for it, elevate first.</li>
+          <li>Personal commands are limited to 4,000 characters (the preference value limit).</li>
+          <li>Some built-in queries depend on your release, such as <code>syslog.level=2</code> or <code>sys_email.type=send-failed</code>.</li>
+        </ul>
+      </section>
+
+      <!-- ============================ CHANGELOG ============================ -->
+      <section id="changelog">
+        <h2>Changelog<a class="anchor" href="#changelog" aria-label="Link to Changelog">#</a></h2>
+        <h3>1.0.0</h3>
+        <p>The first public release.</p>
+        <div class="change"><span class="pill p-later">New</span><span>A <a href="#palette">command palette</a> with 187 commands that know the page you are on, in the Classic UI, Next Experience, Workspaces and portals.</span></div>
+        <div class="change"><span class="pill p-later">New</span><span>Technical names on forms, lists, Workspaces and portals, and the current scope and update set in the header.</span></div>
+        <div class="change"><span class="pill p-later">New</span><span><a href="#diagnostics">Diagnostics</a>: the errors in the logs by criticality, a code check with fixes in the script editor, field uses and best practices, each with a link to the documentation.</span></div>
+        <div class="change"><span class="pill p-later">New</span><span><a href="#releases">Releases</a>: committed update sets grouped into one parent batch, checked, approved by somebody else, and compared in production.</span></div>
+        <div class="change"><span class="pill p-later">New</span><span><a href="#regulated">Regulated mode</a>, commands an administrator can turn off, and an audit trail in ServiceNow's own log.</span></div>
+        <div class="change"><span class="pill p-later">New</span><span>No tables of its own, no outside requests, and an installer that uses your vendor prefix.</span></div>
+      </section>
+
+      <!-- ============================ ROADMAP ============================ -->
+      <section id="roadmap">
+        <h2>Roadmap<a class="anchor" href="#roadmap" aria-label="Link to Roadmap">#</a></h2>
+        <p>Planned work.</p>
+        <div id="proposals"></div>
+      </section>
+
+      <footer class="page-foot">GlideWright – Instance Administrator Utilities · v1.0.0 · scope x_iau_app</footer>
+    </div>
+  </main>
+</div>
