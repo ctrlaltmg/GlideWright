@@ -11,8 +11,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { sdk } = require('../lib/sdk');
+const { sdk: runSdk } = require('../lib/sdk');
 
+// The suite takes about 20 minutes; the SDK stops waiting after 15 unless told otherwise.
+const SUITE_TIMEOUT_MS = 45 * 60 * 1000;
 const MARKER = 'IAU_RESULT ';
 
 /** Finds the IAU_RESULT line in a command's output, also inside a JSON envelope (-o json). */
@@ -205,7 +207,7 @@ const SCRIPTS = {
 };
 
 /** Real instance, through the SDK. */
-function createInstance({ auth, log = () => {} } = {}) {
+function createInstance({ auth, log = () => {}, sdk = runSdk } = {}) {
     const authArgs = auth ? ['--auth', auth] : [];
 
     function exec(name, input, { scope = 'global', reason } = {}) {
@@ -241,7 +243,7 @@ function createInstance({ auth, log = () => {} } = {}) {
         verify(input) { return exec('verify', input, { reason: 'Instance Administrator Utilities setup: checks after install' }); },
         /** Runs the suite with the CI/CD API and waits. Returns the SDK's JSON result. */
         runSuite(suiteName) {
-            const run = sdk(['cicd', 'testsuite', 'run', '--test-suite-name', suiteName, '--wait', '-o', 'json', ...authArgs], { capture: true });
+            const run = sdk(['cicd', 'testsuite', 'run', '--test-suite-name', suiteName, '--wait', '--poll-timeout', String(SUITE_TIMEOUT_MS), '-o', 'json', ...authArgs], { capture: true });
             let body = null;
             try { body = JSON.parse(run.stdout); } catch { /* not JSON */ }
             return { ok: run.status === 0, status: run.status, body, text: (run.stdout + run.stderr).trim() };

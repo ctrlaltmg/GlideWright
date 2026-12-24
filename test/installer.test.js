@@ -64,7 +64,9 @@ test('a full install goes through every step in order and remembers the scope', 
     assert.equal(instance.calls.find((c) => c[0] === 'installLoader')[1], 'x_acme_iau_loader');
     assert.equal(state.remembered[0][1].scope, 'x_acme_iau');
     assert.equal(state.remembered[0][1].version, pkg.version);
-    assert.ok(instance.calls.find((c) => c[0] === 'open')[1].endsWith('/atf_test_runner.do?sysparm_nostack=true'));
+    const runner = new URL(instance.calls.find((c) => c[0] === 'open')[1]);
+    assert.equal(runner.pathname, '/atf_test_runner.do');
+    assert.equal(runner.searchParams.get('sysparm_scheduled_tests_only'), 'true', 'a suite started through the CI/CD API only runs in a scheduled runner');
 });
 
 test('--yes leaves portals off; --portals turns them on', async () => {

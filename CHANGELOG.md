@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `npm run setup` runs the ATF suite again: it opens the Client Test Runner in scheduled mode, which the CI/CD API needs (every test was skipped without it), and waits long enough for the whole suite.
+
 ## 1.0.0
 
 The first public release of GlideWright – Instance Administrator Utilities.

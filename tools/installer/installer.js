@@ -142,12 +142,13 @@ async function run({ instance, ui, project, state }, options = {}) {
             ui.say('! ' + plan.reason + '\n  The suite: ' + suiteUrl);
             report.tests = { run: false, reason: plan.reason };
         } else {
-            // The browser tests need a Client Test Runner: a browser tab that runs them.
-            const runner = base + '/atf_test_runner.do?sysparm_nostack=true';
+            // The browser tests need a Client Test Runner: a browser tab that runs them. A suite started
+            // through the CI/CD API is a scheduled run: other runners do not take it, and every test is skipped.
+            const runner = base + '/atf_test_runner.do?sysparm_nostack=true&sysparm_scheduled_tests_only=true';
             ui.say('The browser tests need a Client Test Runner. Opening ' + runner + ' (keep that tab open, signed in as an admin).');
             instance.open(runner);
             await ui.wait('Press Enter when the Client Test Runner shows "Waiting for a test to run"...');
-            ui.say('Running the suite "' + pkg.servicenow.suite + '" (about 9 minutes)...');
+            ui.say('Running the suite "' + pkg.servicenow.suite + '" (about 20 minutes)...');
             const result = instance.runSuite(pkg.servicenow.suite);
             report.tests = { run: true, ok: result.ok, body: result.body };
             if (!result.ok) throw new Error('The ATF suite did not pass. Details:\n' + (result.text || '').slice(0, 2000) + '\nResults: ' + base + '/sys_atf_test_suite_result_list.do');
