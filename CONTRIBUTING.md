@@ -35,8 +35,9 @@ creates the global loader and runs the ATF suite. See [INSTALL.md](INSTALL.md).
 | The build, the checks and the installer | `tools` |
 
 The build writes `src/client/iau_docs_content.js`, `docs/index.html` and `src/fluent/generated`: do not
-edit them, but commit them. `src/fluent/generated/keys.ts` holds the sys_id of every record, so a new
-record whose key is not committed gets another id in the next build.
+edit them, but commit them. `src/fluent/generated/keys.ts` holds the sys_id of the app's own records,
+not of anything in an instance. An update finds the installed records by these ids, so a new record
+whose key is not committed gets another id in the next build.
 
 If you changed a script in the instance, copy the whole script back over its file here, so the
 repository stays the source of truth. For a record without a file of its own (a property, a module),

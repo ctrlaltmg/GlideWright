@@ -396,7 +396,7 @@ test('bundled libraries are recognised (license header or minified), app code is
 });
 
 test('the scheduled job the platform makes to run ATF suites is left out; other jobs with a sys_id are checked', () => {
-    const job = "new global.ScheduledTestProcessor().executeScheduledSuites('904dec6ec389d3104a75fe3d05013107');";
+    const job = "new global.ScheduledTestProcessor().executeScheduledSuites('0123456789abcdef0123456789abcdef');";
     assert.match(D.leftOutReason('sysauto_script', job), /ATF/);
     assert.equal(D.leftOutReason('sys_script_include', job), '', 'only scheduled scripts');
     const own = job + "\ngs.info('done');";
