@@ -33,6 +33,3 @@ npm-debug.log*
 *.swp
 .DS_Store
 Thumbs.db
-
-# Private drafts kept next to the project
-COMMUNITY_POST.md

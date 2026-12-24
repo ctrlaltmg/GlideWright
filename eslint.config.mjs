@@ -12,7 +12,7 @@ const PLATFORM = readonly('gs', 'Class', 'GlideRecord', 'GlideRecordSecure', 'Gl
 
 export default [
     // Built, bundled from another project (acorn), or not part of the project.
-    { ignores: ['dist/', 'target/', 'release/', 'promo/', '.iau/', '@types/', 'src/client/iau_acorn.js', 'src/client/iau_docs_content.js', 'src/fluent/generated/'] },
+    { ignores: ['dist/', 'target/', 'release/', '.iau/', '@types/', 'src/client/iau_acorn.js', 'src/client/iau_docs_content.js', 'src/fluent/generated/'] },
     js.configs.recommended,
     {
         linterOptions: { reportUnusedDisableDirectives: 'error' },
