@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const acorn = require('acorn');
-const { readResult, SCRIPTS, MARKER } = require('../tools/installer/instance');
+const { createInstance, readResult, SCRIPTS, MARKER } = require('../tools/installer/instance');
 
 test('results are read from plain output and from a JSON envelope', () => {
     assert.deepEqual(readResult('*** Script: ' + MARKER + '{"a":1}\n'), { a: 1 });
@@ -29,4 +29,12 @@ for (const [name, input] of Object.entries(SAMPLES)) {
 
 test('every script has a sample here', () => {
     assert.deepEqual(Object.keys(SCRIPTS).sort(), Object.keys(SAMPLES).sort());
+});
+
+test('the suite is given more time than the SDK allows by default (15 minutes)', () => {
+    let args = [];
+    const sdk = (given) => { args = given; return { status: 0, stdout: '{"ok":true}', stderr: '' }; };
+    assert.equal(createInstance({ auth: 'dev', sdk }).runSuite('My suite').ok, true);
+    assert.ok(Number(args[args.indexOf('--poll-timeout') + 1]) > 15 * 60 * 1000);
+    assert.deepEqual(args.slice(-2), ['--auth', 'dev']);
 });

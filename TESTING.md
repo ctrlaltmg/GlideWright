@@ -26,4 +26,4 @@ npm test
 npm run setup -- --auth <alias> --yes
 ```
 
-The second runs the ATF suite at the end, with a Client Test Runner open in the browser (`/atf_test_runner.do`). Keep that browser tab visible while the suite runs: in a hidden or minimized window the browser slows the page's timers, and the browser tests time out after 10 minutes.
+The second runs the ATF suite at the end, with a Client Test Runner open in the browser, in scheduled mode (`/atf_test_runner.do?sysparm_nostack=true&sysparm_scheduled_tests_only=true`): the CI/CD API starts the suite as a scheduled run, and without such a runner every test is skipped. Keep that browser tab visible while the suite runs: in a hidden or minimized window the browser slows the page's timers, and the browser tests time out after 10 minutes.
