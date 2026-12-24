@@ -21,17 +21,27 @@ creates the global loader and runs the ATF suite. See [INSTALL.md](INSTALL.md).
 
 ## Where things are
 
-| Folder | What it holds |
+| To change | Edit |
 |---|---|
-| `src/fluent` | The app's records in ServiceNow Fluent (roles, properties, REST API, UI Page, menu) |
-| `src/client` | The UI Script with the palette and technical names; the docs UI Script (generated) |
-| `src/server` | The Script Include `IAUService`, and `modules/` with the REST handlers |
-| `src/global` | The global loader and the update set helper (global scope) |
-| `atf` | The ATF suite, written as data; `tools/build-tests.js` turns it into Fluent |
-| `docs` | The documentation page (template, styles, script); `tools/build-docs.js` builds it |
-| `test` | Offline tests (`npm test`): installer, scope, retargeting |
-| `tools` | Build, checks, release, installer |
-| `release` | Built by `npm run release`; not committed, attached to GitHub releases |
+| The palette, technical names and tools | `src/client/iau_command_palette.js` |
+| Diagnostics and the code check | `src/client/iau_diagnostics.js` |
+| The Releases page | `src/client/iau_releases.js` |
+| Server logic and the REST API | `src/server` |
+| The global loader and the update set helper | `src/global` |
+| Roles, properties, menu, REST routes and the records of the scripts and pages | `src/fluent/*.now.ts` |
+| The ATF suite | `atf` (`tools/build-tests.js` turns it into Fluent) |
+| The offline tests | `test` |
+| The documentation page | `docs/body.template.html`, `docs/docs.template.js` and `docs/styles.css` (`tools/build-docs.js` builds it) |
+| The build, the checks and the installer | `tools` |
+
+The build writes `src/client/iau_docs_content.js`, `docs/index.html` and `src/fluent/generated`: do not
+edit them, but commit them. `src/fluent/generated/keys.ts` holds the sys_id of every record, so a new
+record whose key is not committed gets another id in the next build.
+
+If you changed a script in the instance, copy the whole script back over its file here, so the
+repository stays the source of truth. For a record without a file of its own (a property, a module),
+`npx now-sdk transform --table <table> --id <sys_id>` shows it as Fluent, to compare. Always give
+`--table`: without it, the command writes files for every record.
 
 ## Rules for the code
 
@@ -58,7 +68,14 @@ npm run check
 ```
 
 ```bash
+npm run lint
+```
+
+```bash
 npm test
 ```
 
 Then install on your instance and run the ATF suite (see [TESTING.md](TESTING.md)).
+
+`main` only takes pull requests whose `build` check passed. Never commit passwords, tokens or instance
+credentials: nothing here needs them, and the SDK keeps logins encrypted outside the project.

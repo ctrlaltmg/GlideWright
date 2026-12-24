@@ -307,7 +307,7 @@ Two platform rules `check` enforces for UI Scripts:
 1. **No template literals.** The `.jsdbx` processor expands a dollar sign followed by a brace before the browser sees the code.
 2. **No literal script tags.** They are escaped when the record is saved.
 
-Changing the code and making a release: [GITHUB.md](GITHUB.md). Every pull request runs the build, the checks and the offline tests (`.github/workflows/ci.yml`).
+Changing the code: [CONTRIBUTING.md](CONTRIBUTING.md). Every pull request runs the build, the checks and the offline tests (`.github/workflows/ci.yml`).
 
 ## Tests
 
