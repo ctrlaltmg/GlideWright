@@ -17,18 +17,24 @@
  * the fingerprint with what was retrieved. An update set is in a release when its parent is that set.
  *
  * Whoever may edit update sets can also edit that description, as ServiceNow allows it. Approval
- * therefore never trusts the stored fingerprint alone: the contents are read and compared again,
- * here and in production. Each method checks the role, the state and the policy, writes the audit
- * entry first, and stops when that entry cannot be written.
+ * therefore never trusts the description alone: the contents are read again and compared with the
+ * fingerprint, and the fingerprint and the people with the entries in the application log. In
+ * production there is no such log: there the comparison says whether the batch still has the
+ * fingerprint it carries, not who wrote it. Each method checks the role, the state and the policy,
+ * writes the audit entry first, and stops when that entry cannot be written.
  */
 var IAUReleases = Class.create();
 
 IAUReleases.ROLE = { USER: 'x_iau_app.user', POWER: 'x_iau_app.power', MANAGER: 'x_iau_app.release_manager', APPROVER: 'x_iau_app.release_approver' };
 IAUReleases.HELPER = 'x_iau_app_UpdateSets';
-IAUReleases.LIMITS = { updates: 5000, sets: 200, members: 75, chunk: 100, references: 2000, perFinding: 20, name: 80, text: 300 };
+IAUReleases.LIMITS = { updates: 5000, sets: 200, members: 75, chunk: 100, references: 2000, outside: 2000, perFinding: 20, name: 80, text: 300 };
 /** Finds the parent sets of releases; the helper reads the line itself. */
 IAUReleases.MARKER = '[IAU-RELEASE v1 ';
 IAUReleases.ACTIVE = ['open', 'frozen', 'approved'];
+/** How the fingerprint is made. 1: names, actions and payloads. 2: also which of several versions of a record is the newest. */
+IAUReleases.HASH_FORMAT = 2;
+/** The release rules of the global helper this version needs (releaseRules in iau_update_sets.js). */
+IAUReleases.HELPER_RULES = 3;
 IAUReleases.LEVELS = ['error', 'warning', 'info'];
 /** Records that change who may do what: a security reviewer should see them. */
 IAUReleases.SECURITY_TABLES = ['sys_security_acl', 'sys_security_acl_role', 'sys_user_role', 'sys_user_role_contains', 'sys_group_has_role', 'sys_user_has_role', 'user_criteria', 'sys_scope_privilege', 'oauth_entity', 'sys_auth_profile_basic', 'sys_properties', 'sys_public', 'sys_ws_definition', 'sys_ws_operation'];
@@ -83,6 +89,7 @@ IAUReleases.prototype = {
     _summary: function(release) {
         const row = { sysId: release.set, updateSet: release.set, number: release.number, name: release.name, state: release.state, sets: this._memberIds(release).length };
         ['description', 'targetDate', 'change', 'hash', 'createdBy', 'createdOn', 'submittedBy', 'submittedOn', 'approvedBy', 'approvedOn', 'deployedBy', 'deployedOn', 'note'].forEach(function(name) { row[name] = release[name] || ''; });
+        row.editedBy = release.editedBy || [];
         return row;
     },
 
@@ -96,7 +103,8 @@ IAUReleases.prototype = {
     },
 
     _setMembers: function(release, setIds, user) {
-        const ids = (release.added[user] || '').split(',').filter(Boolean).concat(setIds);
+        const mine = Object.prototype.hasOwnProperty.call(release.added, user) ? release.added[user] : '';
+        const ids = mine.split(',').filter(Boolean).concat(setIds);
         release.added[user] = ids.join(',');
     },
 
@@ -136,7 +144,7 @@ IAUReleases.prototype = {
             check: active && (power || manager || approver),
             submit: manager && state === 'open' && items.length > 0,
             approve: state === 'frozen' && approver,
-            approveProblem: state === 'frozen' && approver ? this._dutyProblem(release, items) : '',
+            approveProblem: state === 'frozen' && approver ? this._dutyProblem(release, this._workedOnQuery(release.set)) || this._impersonationProblem() : '',
             reopen: (state === 'frozen' || state === 'approved') && (manager || approver),
             deploy: manager && state === 'approved',
             cancel: manager && active
@@ -182,11 +190,12 @@ IAUReleases.prototype = {
         const helper = this._helper();
         if (!helper) return this._noHelper();
         const now = this._now();
-        const release = Object.assign({ number: this._newNumber(now), createdBy: gs.getUserName(), createdOn: now }, data);
+        const release = Object.assign({ number: this._newNumber(now), createdBy: gs.getUserName(), createdOn: now, set: String(gs.generateGUID()) }, data);
         delete release.problem;
         if (!this._audit('release.create', release, { targetDate: data.targetDate, change: data.change })) return this._noAudit();
+        const entry = this.governance.lastEntry;
         const made = helper.createRelease(this._setName(release), release);
-        return made.ok ? this.get(made.sysId) : this._failed('release.create', release, made);
+        return made.ok ? this.get(made.sysId) : this._failed('release.create', release, made, entry);
     },
 
     /** The day and four random characters: unique without a counter, which would need a table. */
@@ -212,7 +221,7 @@ IAUReleases.prototype = {
         const at = this._open(sysId, [IAUReleases.ROLE.POWER, IAUReleases.ROLE.MANAGER], ['open']);
         if (at.problem) return at.problem;
         const release = at.release;
-        const ids = (Array.isArray(setIds) ? setIds : []).map(String).filter(function(id, i, all) { return /^[0-9a-f]{32}$/.test(id) && all.indexOf(id) === i; });
+        const ids = (Array.isArray(setIds) ? setIds : []).filter(function(id, i, all) { return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) && all.indexOf(id) === i; });
         if (!ids.length || ids.length > IAUReleases.LIMITS.members) return this._no(400, 'Choose 1 to ' + IAUReleases.LIMITS.members + ' update sets.');
         const members = this._memberIds(release);
         if (members.length + ids.length > IAUReleases.LIMITS.members) return this._no(400, 'A release holds at most ' + IAUReleases.LIMITS.members + ' update sets. Group some in a batch of their own first.');
@@ -234,24 +243,29 @@ IAUReleases.prototype = {
                 skipped.push({ name: name, reason: 'It was not committed from another instance.' });
                 continue;
             }
-            if (!this._audit('release.add_set', release, { updateSet: ids[i], name: name })) {
-                this._takeOut(at, added);
-                return this._noAudit();
+            // Before the audit entry: one for a set that cannot join would count as a part in the release.
+            const unfit = at.helper.joinProblem(set, release.set);
+            if (unfit) {
+                skipped.push({ name: name, reason: unfit.message });
+                continue;
             }
+            if (!this._audit('release.add_set', release, { updateSet: ids[i], name: name })) {
+                return this._undone(this._noAudit(), at, added);
+            }
+            const entry = this.governance.lastEntry;
             const moved = at.helper.setReleaseMember(ids[i], release.set, true);
             if (!moved.ok) {
-                this._audit('release.add_set', release, { updateSet: ids[i], reason: moved.message }, 'failed');
+                this._audit('release.add_set', release, { updateSet: ids[i], reason: moved.message }, 'failed', entry);
                 skipped.push({ name: name, reason: moved.message });
                 continue;
             }
-            added.push({ sysId: ids[i], name: name });
+            added.push({ sysId: ids[i], name: name, entry: entry });
         }
         if (added.length) {
             this._setMembers(release, added.map(function(s) { return s.sysId; }), gs.getUserName());
             const saved = at.helper.saveRelease(release);
             if (!saved.ok) {
-                this._takeOut(at, added);
-                return this._failed('release.add_set', release, saved);
+                return this._undone(this._no(saved.status || 500, saved.message), at, added);
             }
         }
         const outcome = this.get(sysId);
@@ -260,9 +274,16 @@ IAUReleases.prototype = {
         return outcome;
     },
 
-    /** Undoes an addition that could not be finished. */
-    _takeOut: function(at, sets) {
-        sets.forEach(function(s) { at.helper.setReleaseMember(s.sysId, at.release.set, false); });
+    /** Undoes an addition that could not be finished, and says so when an update set stays behind. */
+    _undone: function(outcome, at, sets) {
+        // One entry for each: every addition has its own entry that says it was done.
+        sets.forEach(function(s) { this._audit('release.add_set', at.release, { updateSet: s.sysId, reason: outcome.message }, 'failed', s.entry); }, this);
+        const stuck = sets.filter(function(s) { return !at.helper.setReleaseMember(s.sysId, at.release.set, false).ok; }).map(function(s) { return s.name; });
+        if (stuck.length) {
+            this._audit('release.add_set', at.release, { stillInBatch: stuck }, 'partial');
+            outcome.message += ' These update sets are still in the batch and need a look by hand: ' + stuck.join(', ') + '.';
+        }
+        return outcome;
     },
 
     removeSet: function(sysId, setId, reason) {
@@ -270,32 +291,32 @@ IAUReleases.prototype = {
         const problem = at.problem || this._needReason(reason, false);
         if (problem) return problem;
         const release = at.release;
-        const id = String(setId || '');
+        const id = this._text(setId);
         const item = this._items(release).find(function(i) { return i.updateSet === id; });
         if (!item) return this._no(404, 'That update set is not in this release.');
         if (!gs.hasRole(IAUReleases.ROLE.MANAGER) && item.addedBy !== gs.getUserName()) return this._no(403, 'Only the person who added it, or a release manager, can remove it.');
         if (!this._audit('release.remove_set', release, { updateSet: id, name: item.name, reason: this._text(reason) })) return this._noAudit();
+        const entry = this.governance.lastEntry;
         const moved = at.helper.setReleaseMember(id, release.set, false);
         // A set that was deleted meanwhile can still leave the release.
-        if (!moved.ok && moved.status !== 404) return this._failed('release.remove_set', release, moved);
+        if (!moved.ok && moved.status !== 404) return this._failed('release.remove_set', release, moved, entry);
         this._dropMember(release, id);
         const saved = at.helper.saveRelease(release);
-        return saved.ok ? this.get(sysId) : this._failed('release.remove_set', release, saved);
+        return saved.ok ? this.get(sysId) : this._failed('release.remove_set', release, saved, entry);
     },
 
     /** One release with the result of its check. */
     check: function(sysId) {
         const at = this._open(sysId, [IAUReleases.ROLE.POWER, IAUReleases.ROLE.MANAGER, IAUReleases.ROLE.APPROVER], IAUReleases.ACTIVE);
         if (at.problem) return at.problem;
-        const result = this._checkRelease(at.release);
+        const result = this._checkRelease(at.release, this._contents(at.release.set));
         if (result.problem) return this._no(409, result.problem);
         const outcome = this.get(sysId);
         outcome.result.check = result.check;
         return outcome;
     },
 
-    _checkRelease: function(release) {
-        const contents = this._contents(release.set);
+    _checkRelease: function(release, contents) {
         if (contents.problem) return { problem: contents.problem };
         const listed = this._items(release);
         const findings = this._findings(contents, release.set);
@@ -306,6 +327,14 @@ IAUReleases.prototype = {
         const missing = listed.filter(function(i) { return inBatch.indexOf(i.updateSet) < 0; }).map(function(i) { return i.name; });
         if (extra.length) findings.unshift(this._finding('error', 'outside', 'Update sets were put in the batch outside this page', 'Take them out of the parent update set, or add them here.', extra));
         if (missing.length) findings.unshift(this._finding('error', 'missing', 'Update sets of this release are no longer in the batch', 'Remove them here and add them again.', missing));
+        const inParent = contents.updates.filter(function(u) { return u.set === release.set; }).map(function(u) { return u.label; });
+        if (inParent.length) findings.unshift(this._finding('error', 'in_parent', 'Changes captured in the parent update set itself', 'Somebody had it as their current update set. Move the changes to an update set of their own.', inParent));
+        if (!this.governance.getPolicy().allowLocalSets) {
+            const local = contents.sets.filter(function(s) { return !s.committed; }).map(function(s) { return s.name; });
+            if (local.length) findings.unshift(this._finding('error', 'local', 'Update sets that were made on this instance, not committed from another one', 'The policy does not allow them, also not inside another batch. Take them out.', local));
+        }
+        const reused = this._sameChange(release);
+        if (reused.length) findings.push(this._finding('warning', 'change_reused', 'The change request is also on another active release', 'Make sure that its approval covers both.', reused));
         return {
             check: {
                 on: this._now(), by: gs.getUserName(), hash: contents.hash, sets: contents.sets.length, updates: contents.updates.length,
@@ -318,37 +347,46 @@ IAUReleases.prototype = {
     submit: function(sysId, reason) {
         const at = this._open(sysId, [IAUReleases.ROLE.MANAGER], ['open']);
         if (at.problem) return at.problem;
+        const other = this._impersonationProblem();
+        if (other) return this._refused('release.submit', at.release, 403, other);
         const change = this._changeProblem(at.release);
         if (change) return this._no(409, change);
-        const result = this._checkRelease(at.release);
+        const result = this._checkRelease(at.release, this._contents(at.release.set));
         if (result.problem) return this._no(409, result.problem);
         const errors = result.check.counts.error;
         if (errors) return this._no(409, 'The release check found ' + errors + ' error' + (errors === 1 ? '' : 's') + '. Run the check to see them, fix them or take the update set out, then submit again.');
         if (!result.check.updates) return this._no(409, 'The release has no changes in it.');
-        const contents = { hash: result.check.hash, setCount: result.check.sets, updateCount: result.check.updates };
+        const contents = { hash: result.check.hash, hashFormat: IAUReleases.HASH_FORMAT, setCount: result.check.sets, updateCount: result.check.updates };
         return this._change('release.submit', at, Object.assign({ state: 'frozen', submittedBy: gs.getUserName(), submittedOn: this._now(), note: this._text(reason) }, contents),
             Object.assign({ warnings: result.check.counts.warning, reason: this._text(reason) }, contents));
     },
 
     /** Approves the exact contents that were submitted, and completes the parent set. */
     approve: function(sysId, reason) {
+        if (!gs.hasRole(IAUReleases.ROLE.APPROVER)) {
+            const id = /^[0-9a-f]{32}$/.test(String(sysId || '')) ? String(sysId) : '';
+            return this._refused('release.approve', { set: id, number: '', name: '' }, 403, 'You need the role ' + IAUReleases.ROLE.APPROVER + '.');
+        }
         const at = this._open(sysId, [IAUReleases.ROLE.APPROVER], ['frozen']);
         const problem = at.problem || this._needReason(reason, false);
         if (problem) return problem;
         const release = at.release;
-        const duty = this._dutyProblem(release, this._items(release));
-        if (duty) return this._no(403, duty);
+        const contents = this._contents(release.set);
+        if (contents.problem) return this._refused('release.approve', release, 409, contents.problem);
+        const duty = this._impersonationProblem() || this._dutyProblem(release, this._workedOn(contents));
+        if (duty) return this._refused('release.approve', release, 403, duty);
+        const trail = this._trailProblem(release);
+        if (trail) return this._refused('release.approve', release, trail.status, trail.message);
         const change = this._changeProblem(release);
-        if (change) return this._no(409, change);
-        const result = this._checkRelease(release);
-        if (result.problem) return this._no(409, result.problem);
+        if (change) return this._refused('release.approve', release, 409, change);
+        const result = this._checkRelease(release, contents);
         if (result.check.hash !== release.hash) {
             this._audit('release.approve', release, { expected: release.hash, found: result.check.hash }, 'refused');
             return this._no(409, 'The contents changed after the release was submitted. Reopen it and submit it again.');
         }
-        if (result.check.counts.error) return this._no(409, 'The release check now finds errors. Reopen the release to fix them.');
+        if (result.check.counts.error) return this._refused('release.approve', release, 409, 'The release check now finds errors. Reopen the release to fix them.');
         return this._change('release.approve', at, { state: 'approved', approvedBy: gs.getUserName(), approvedOn: this._now(), note: this._text(reason) },
-            { hash: result.check.hash, sets: result.check.sets, updates: result.check.updates, reason: this._text(reason) });
+            { hash: result.check.hash, hashFormat: IAUReleases.HASH_FORMAT, sets: result.check.sets, updates: result.check.updates, reason: this._text(reason) });
     },
 
     /** Back to open: a rejection by the approver, or a change of mind of the manager. */
@@ -356,16 +394,42 @@ IAUReleases.prototype = {
         const at = this._open(sysId, [IAUReleases.ROLE.MANAGER, IAUReleases.ROLE.APPROVER], ['frozen', 'approved']);
         const problem = at.problem || this._needReason(reason, true);
         if (problem) return problem;
-        return this._change('release.reopen', at, { state: 'open', hash: '', setCount: '', updateCount: '', submittedBy: '', submittedOn: '', approvedBy: '', approvedOn: '', note: this._text(reason) },
+        return this._change('release.reopen', at, { state: 'open', hash: '', hashFormat: '', setCount: '', updateCount: '', submittedBy: '', submittedOn: '', approvedBy: '', approvedOn: '', note: this._text(reason) },
             { from: at.release.state, reason: this._text(reason) });
     },
 
-    /** Production has it. Nothing can change afterwards. */
+    /** Production has it. Nothing can change afterwards, so what is marked must still be what was approved. */
     deploy: function(sysId, reason) {
         const at = this._open(sysId, [IAUReleases.ROLE.MANAGER], ['approved']);
         const problem = at.problem || this._needReason(reason, false);
         if (problem) return problem;
-        return this._change('release.deploy', at, { state: 'deployed', deployedBy: gs.getUserName(), deployedOn: this._now(), note: this._text(reason) }, { hash: at.release.hash, reason: this._text(reason) });
+        const approval = this._approvalInLog(at.release);
+        if (approval.problem) return this._refused('release.deploy', at.release, 409, approval.problem);
+        const contents = this._contents(at.release.set);
+        if (contents.problem) return this._no(409, contents.problem);
+        const found = this._hashOf(contents, approval.hashFormat || at.release.hashFormat);
+        if (found !== at.release.hash) {
+            this._audit('release.deploy', at.release, { expected: at.release.hash, found: found }, 'refused');
+            return this._no(409, 'The contents changed after the release was approved. Compare them with what production has, then reopen the release and submit it again.');
+        }
+        const outcome = this._change('release.deploy', at, { state: 'deployed', deployedBy: gs.getUserName(), deployedOn: this._now(), note: this._text(reason) }, { hash: at.release.hash, approvalInLog: !approval.gone, reason: this._text(reason) });
+        if (approval.gone && outcome.status === 200) outcome.result.warning = 'Marked as deployed. The application log no longer holds the approval (ServiceNow removes old entries), so it was only compared with what the update set says.';
+        return outcome;
+    },
+
+    /**
+     * Whether the last thing the log knows about the release is its approval, with this fingerprint.
+     * Entries leave the log oldest first: as long as there is any, the newest one decides.
+     * @returns {{problem?: string, gone?: boolean, hashFormat?: number}}
+     */
+    _approvalInLog: function(release) {
+        const trail = this.governance.releaseTrail(release.set);
+        if (!trail) return { problem: 'The application log has too many entries about this release to check them, or one that cannot be read. Cancel the release and create a new one.' };
+        if (!trail.length) return { gone: true };
+        if (trail[0].action !== 'release.approve') return { problem: 'According to the application log this release was not approved after its last change. Reopen it and submit it again.' };
+        if (this._detail(trail[0], 'hash') !== release.hash) return { problem: 'The fingerprint in the update set is not the one that was approved, according to the application log. Reopen the release and submit it again.' };
+        // Version 1.0.0 did not write a format.
+        return { hashFormat: this._detail(trail[0], 'hashFormat') || 1 };
     },
 
     /** Frees the update sets and ignores the parent. The list of what was in it stays. */
@@ -404,41 +468,67 @@ IAUReleases.prototype = {
     _change: function(action, at, values, details, rename) {
         if (!this._audit(action, at.release, details)) return this._noAudit();
         Object.assign(at.release, values);
+        const entry = this.governance.lastEntry;
         const saved = at.helper.saveRelease(at.release, rename ? this._setName(at.release) : '');
-        return saved.ok ? this.get(at.release.set) : this._failed(action, at.release, saved);
+        return saved.ok ? this.get(at.release.set) : this._failed(action, at.release, saved, entry);
     },
 
     /* ---------- Production: what arrived ---------- */
 
-    /** Release batches retrieved from test, each compared with the fingerprint that was approved. */
-    incoming: function() {
+    /**
+     * Release batches retrieved from test: the list, or one of them compared with the fingerprint it
+     * carries. The comparison reads every payload of the batch, so it is one batch per request.
+     * It finds changes, losses and additions after the approval. It does not prove who approved:
+     * whoever may edit the update set on the source instance can write another fingerprint and
+     * name there.
+     * @param {string} [batchId] The batch to compare; without it, the list.
+     */
+    incoming: function(batchId) {
         if (!gs.hasRole(IAUReleases.ROLE.MANAGER) && !gs.hasRole(IAUReleases.ROLE.APPROVER)) return this._no(403, 'A release manager or approver role is required.');
+        if (batchId && !/^[0-9a-f]{32}$/.test(String(batchId))) return this._no(400, 'A sys_id has 32 hexadecimal characters.');
         const helper = this._helper();
         if (!helper) return this._noHelper();
         const batch = new GlideRecord('sys_remote_update_set');
         batch.addQuery('description', 'CONTAINS', IAUReleases.MARKER);
+        if (batchId) batch.addQuery('sys_id', String(batchId));
         batch.orderByDesc('sys_created_on');
-        batch.setLimit(20);
+        batch.setLimit(batchId ? 1 : 20);
         batch.query();
+        const proves = 'A match means that the batch has the contents of the fingerprint in its own description. Compare the number, the approver and the fingerprint with the release on the source instance to know that this is the approved one.';
+        if (batchId) return batch.next() ? this._ok({ batch: this._compared(this._batchRow(batch, helper)), proves: proves }) : this._no(404, 'There is no such retrieved release batch.');
         const batches = [];
         while (batch.next()) {
-            const release = helper.parseRelease(batch.getValue('description'));
-            const row = { sysId: batch.getUniqueValue(), name: batch.getValue('name'), state: batch.getValue('state'), stateLabel: batch.getDisplayValue('state'), retrievedOn: batch.getValue('sys_created_on'), number: release ? release.number : '', approvedBy: release ? release.approvedBy || '' : '', approvedOn: release ? release.approvedOn || '' : '' };
-            row.problem = !release ? 'The release line in the description is damaged.' : ['approved', 'deployed'].indexOf(release.state) < 0 ? 'The release is not approved.' : '';
-            const contents = row.problem ? { problem: row.problem } : this._contents(batch.getUniqueValue(), true);
-            row.problem = contents.problem || '';
-            if (!contents.problem) {
-                row.sets = contents.sets.length;
-                row.updates = contents.updates.length;
-                row.expectedSets = release.setCount;
-                row.expectedUpdates = release.updateCount;
-                row.expectedHash = release.hash;
-                row.hash = contents.hash;
-            }
-            row.matches = !row.problem && row.hash === row.expectedHash;
+            const row = this._batchRow(batch, helper);
+            delete row.format;
             batches.push(row);
         }
-        return this._ok({ batches: batches });
+        return this._ok({ batches: batches, proves: proves });
+    },
+
+    /** What the description of a retrieved batch says. Nothing is compared yet, so there is no "matches". */
+    _batchRow: function(batch, helper) {
+        const release = helper.parseRelease(batch.getValue('description'));
+        const said = release || {};
+        return {
+            sysId: batch.getUniqueValue(), name: batch.getValue('name'), state: batch.getValue('state'), stateLabel: batch.getDisplayValue('state'), retrievedOn: batch.getValue('sys_created_on'),
+            number: said.number || '', approvedBy: said.approvedBy || '', approvedOn: said.approvedOn || '',
+            expectedSets: said.setCount, expectedUpdates: said.updateCount, expectedHash: said.hash || '', format: said.hashFormat || 1,
+            problem: !release ? 'The release line in the description is damaged.' : ['approved', 'deployed'].indexOf(release.state) < 0 ? 'The release is not approved.'
+                : (release.hashFormat || 1) > IAUReleases.HASH_FORMAT ? 'The fingerprint is from a newer version of this app. Update the app here first.' : ''
+        };
+    },
+
+    _compared: function(row) {
+        const contents = row.problem ? { problem: row.problem } : this._contents(row.sysId, true);
+        row.problem = contents.problem || '';
+        if (!contents.problem) {
+            row.sets = contents.sets.length;
+            row.updates = contents.updates.length;
+            row.hash = this._hashOf(contents, row.format);
+        }
+        row.matches = !row.problem && row.hash === row.expectedHash;
+        delete row.format;
+        return row;
     },
 
     /* ---------- Contents and fingerprint ---------- */
@@ -449,15 +539,19 @@ IAUReleases.prototype = {
      * @param {boolean} [retrieved] true for a batch retrieved from another instance.
      */
     _contents: function(parentId, retrieved) {
-        const setTable = retrieved ? 'sys_remote_update_set' : 'sys_update_set';
-        const link = retrieved ? 'remote_update_set' : 'update_set';
+        const sets = this._setsUnder(parentId, retrieved);
+        // The parent itself may hold updates too: they would travel with the batch.
+        return sets.problem ? sets : this._withUpdates(sets, [String(parentId)].concat(sets.map(function(s) { return s.sysId; })), retrieved ? 'remote_update_set' : 'update_set');
+    },
+
+    _setsUnder: function(parentId, retrieved) {
         const sets = [];
         const seen = {};
         let level = [String(parentId || '')];
         seen[level[0]] = true;
         while (level.length && level[0]) {
             const next = [];
-            const set = new GlideRecord(setTable);
+            const set = new GlideRecord(retrieved ? 'sys_remote_update_set' : 'sys_update_set');
             set.addQuery('parent', 'IN', level.join(','));
             set.orderBy('name');
             set.query();
@@ -466,19 +560,16 @@ IAUReleases.prototype = {
                 if (seen[id]) continue;
                 seen[id] = true;
                 next.push(id);
-                sets.push({ sysId: id, name: set.getValue('name'), application: set.getValue('application') || '', state: set.getValue('state'), createdBy: set.getValue('sys_created_by') || '', parentId: set.getValue('parent') || '', direct: set.getValue('parent') === String(parentId) });
+                sets.push({ sysId: id, name: set.getValue('name'), application: set.getValue('application') || '', state: set.getValue('state'), createdBy: set.getValue('sys_created_by') || '', updatedBy: set.getValue('sys_updated_by') || '', parentId: set.getValue('parent') || '', direct: set.getValue('parent') === String(parentId), committed: !!set.getValue('remote_sys_id') });
                 if (sets.length > IAUReleases.LIMITS.sets) return { problem: 'The batch has more than ' + IAUReleases.LIMITS.sets + ' update sets. Split the release.' };
             }
             level = next;
         }
-        // The parent itself may hold updates too: they would travel with the batch.
-        const ids = [String(parentId)].concat(sets.map(function(s) { return s.sysId; }));
-        return this._withUpdates(sets, ids, link);
+        return sets;
     },
 
     _withUpdates: function(sets, ids, link) {
         const updates = [];
-        const lines = [];
         const update = new GlideRecord('sys_update_xml');
         update.addQuery(link, 'IN', ids.join(','));
         update.setLimit(IAUReleases.LIMITS.updates + 1);
@@ -488,13 +579,51 @@ IAUReleases.prototype = {
             const payload = update.getValue('payload') || '';
             const row = {
                 sysId: update.getUniqueValue(), set: update.getValue(link), name: update.getValue('name') || '', action: update.getValue('action') || '', type: update.getValue('type') || '',
-                target: update.getValue('target_name') || '', application: update.getValue('application') || '', by: update.getValue('sys_created_by') || '', recorded: update.getValue('sys_recorded_at') || '', facts: this._readPayload(payload)
+                target: update.getValue('target_name') || '', application: update.getValue('application') || '', recorded: update.getValue('sys_recorded_at') || '',
+                // One row per record and update set: a second person's edit only shows in sys_updated_by.
+                people: [update.getValue('sys_created_by') || '', update.getValue('sys_updated_by') || ''].concat(this._editorsIn(payload)),
+                facts: this._readPayload(payload), sha: String(new GlideDigest().getSHA256Hex(payload)).toLowerCase()
             };
+            row.label = (row.type ? row.type + ': ' : '') + (row.target || row.name);
             updates.push(row);
-            lines.push(row.name + '|' + row.action + '|' + String(new GlideDigest().getSHA256Hex(payload)).toLowerCase());
         }
-        lines.sort();
-        return { sets: sets, updates: updates, hash: String(new GlideDigest().getSHA256Hex(lines.join('\n'))).toLowerCase() };
+        const contents = { sets: sets, updates: updates };
+        contents.hash = this._hashOf(contents, IAUReleases.HASH_FORMAT);
+        return contents;
+    },
+
+    /** Who last changed the records in a payload, on the instance where that was done. */
+    _editorsIn: function(payload) {
+        const self = this;
+        return (payload.match(/<sys_updated_by>[^<]*<\/sys_updated_by>/g) || []).map(function(tag) { return self._unescape(tag.replace(/<[^>]*>/g, '')); });
+    },
+
+    _unescape: function(text) {
+        return text.replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    },
+
+    /**
+     * The fingerprint of the contents. Releases from before format 2 have no hashFormat and are
+     * still compared the old way. The times themselves are not in it, only the order they give.
+     */
+    _hashOf: function(contents, format) {
+        const later = this._isLater;
+        const byName = Object.create(null);
+        contents.updates.forEach(function(u) { (byName[u.name] = byName[u.name] || []).push(u); });
+        const lines = contents.updates.map(function(u) {
+            const line = u.name + '|' + u.action + '|' + u.sha;
+            const versions = byName[u.name];
+            if (format !== 2 || versions.length < 2) return line;
+            return line + '|' + versions.filter(function(other) { return later(u.recorded, other.recorded); }).length;
+        });
+        return String(new GlideDigest().getSHA256Hex(lines.sort().join('\n'))).toLowerCase();
+    },
+
+    /** sys_recorded_at is a counter written in hexadecimal: longer is larger. */
+    _isLater: function(a, b) {
+        const x = String(a || '').toLowerCase();
+        const y = String(b || '').toLowerCase();
+        return x.length !== y.length ? x.length > y.length : x > y;
     },
 
     /**
@@ -514,7 +643,7 @@ IAUReleases.prototype = {
         }
         const own = (text.match(/<sys_id>([0-9a-f]{32})<\/sys_id>/) || [])[1] || '';
         // Quotes are escaped in the XML of some fields.
-        const plain = text.replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        const plain = this._unescape(text);
         return {
             table: table,
             own: own,
@@ -529,8 +658,9 @@ IAUReleases.prototype = {
     /** The check for one update set, open or complete (command us.check and the manager). */
     checkUpdateSet: function(setId) {
         if (!gs.hasRole(IAUReleases.ROLE.POWER) && !gs.hasRole(IAUReleases.ROLE.MANAGER)) return this._no(403, 'The ' + IAUReleases.ROLE.POWER + ' role is required.');
-        const set = new GlideRecord('sys_update_set');
-        if (!/^[0-9a-f]{32}$/.test(String(setId || '')) || !set.get(String(setId))) return this._no(404, 'There is no such update set.');
+        // The caller chooses the update set, so ServiceNow's access rules decide whether they may see it.
+        const set = new GlideRecordSecure('sys_update_set');
+        if (!/^[0-9a-f]{32}$/.test(String(setId || '')) || !set.get(String(setId))) return this._no(404, 'There is no such update set, or you may not read it.');
         const contents = this._contents(set.getUniqueValue());
         if (contents.problem) return this._no(409, contents.problem);
         contents.sets.unshift({ sysId: set.getUniqueValue(), name: set.getValue('name'), application: set.getValue('application') || '', state: set.getValue('state'), createdBy: set.getValue('sys_created_by') || '', direct: true, top: true });
@@ -539,7 +669,7 @@ IAUReleases.prototype = {
     },
 
     _finding: function(level, rule, title, fix, records) {
-        const unique = records.filter(function(r, i) { return r && records.indexOf(r) === i; });
+        const unique = Array.from(new Set(records.filter(Boolean)));
         return { level: level, rule: rule, title: title, fix: fix, count: unique.length, records: unique.slice(0, IAUReleases.LIMITS.perFinding) };
     },
 
@@ -555,14 +685,16 @@ IAUReleases.prototype = {
         const updates = contents.updates;
         const setById = {};
         contents.sets.forEach(function(s) { setById[s.sysId] = s; });
-        const label = function(u) { return (u.type ? u.type + ': ' : '') + (u.target || u.name); };
+        const label = function(u) { return u.label; };
+        // The parent of a release belongs to it as much as the sets under it.
+        const own = contents.sets.map(function(s) { return s.sysId; }).concat(releaseId || []);
         const add = function(level, rule, title, fix, rows) {
             if (rows.length) findings.push(self._finding(level, rule, title, fix, rows.map(function(r) { return typeof r === 'string' ? r : label(r); })));
         };
         const inTables = function(list) { return updates.filter(function(u) { return u.action !== 'DELETE' && list.indexOf(u.facts.table) > -1; }); };
 
         // Of the same record in several sets, the newest wins; the others are superseded.
-        const byName = {};
+        const byName = Object.create(null);
         updates.forEach(function(u) { (byName[u.name] = byName[u.name] || []).push(u); });
         const names = Object.keys(byName);
 
@@ -577,11 +709,13 @@ IAUReleases.prototype = {
         add('warning', 'instance_data', 'Records that belong to one instance, such as users, credentials or connections', 'Usually these are set up in each instance, not moved.', inTables(IAUReleases.INSTANCE_TABLES));
         add('warning', 'instance_url', 'The address of an instance written in a script or field', 'Use gs.getProperty(\'glide.servlet.uri\') or a property, so that production does not call test.', updates.filter(function(u) { return u.facts.instanceUrl; }));
 
-        const outside = this._outsideUpdates(names, contents.sets);
+        const outside = this._outsideUpdates(names, own);
         add('warning', 'collision', 'Records that are also being changed in another open update set', 'Agree who goes first: the later commit overwrites the earlier one.', outside.open);
-        add('warning', 'newer', 'Records with a newer change that is not in here', 'Add the update set with the newer change, or production gets an older version than this instance has.', this._newerOutside(byName, contents.sets, outside));
+        add('warning', 'newer', 'Records with a newer change that is not in here', 'Add the update set with the newer change, or production gets an older version than this instance has.', this._newerOutside(byName, outside));
         if (releaseId) add('warning', 'other_release', 'Records that are also in another active release', 'Check the order of the releases.', this._otherReleases(names, releaseId));
-        add('warning', 'dependency', 'Records this uses that are only in an open update set', 'Add that update set too, or production will miss them.', this._openDependencies(updates, contents.sets));
+        const dependencies = this._openDependencies(updates, own);
+        add('warning', 'dependency', 'Records this uses that are only in an open update set', 'Add that update set too, or production will miss them.', dependencies.open);
+        if (outside.cut || dependencies.cut) add('info', 'not_all_compared', 'These records have too many changes on this instance to look at all of them', 'Collisions and dependencies may be missing above. Check a smaller update set for a full answer.', ['More than ' + IAUReleases.LIMITS.outside + ' changes']);
 
         add('info', 'security', 'Changes to access: roles, ACLs, properties, REST resources', 'Have a security reviewer look at them.', inTables(IAUReleases.SECURITY_TABLES));
         add('info', 'same_record', 'The same record in more than one update set', 'Production ends with the newest version. Nothing to do if that is what you want.', names.filter(function(n) { return byName[n].length > 1; }).map(function(n) { return label(byName[n][0]); }));
@@ -595,20 +729,23 @@ IAUReleases.prototype = {
     },
 
     /** Updates of the same records in update sets that are not part of this. */
-    _outsideUpdates: function(names, sets) {
-        const own = sets.map(function(s) { return s.sysId; });
+    _outsideUpdates: function(names, ownSets) {
+        const own = new Set(ownSets);
         const open = [];
-        const newest = {};
+        const newest = Object.create(null);
+        let cut = false;
         this._inChunks(names, function(part) {
             const update = new GlideRecord('sys_update_xml');
             update.addQuery('name', 'IN', part.join(','));
             update.addNotNullQuery('update_set');
             update.addQuery('update_set.state', '!=', 'ignore');
             update.orderByDesc('sys_recorded_at');
+            update.setLimit(IAUReleases.LIMITS.outside);
             update.query();
+            let read = 0;
             while (update.next()) {
-                const setId = update.getValue('update_set');
-                if (own.indexOf(setId) > -1) continue;
+                read++;
+                if (own.has(update.getValue('update_set'))) continue;
                 const name = update.getValue('name');
                 const set = update.update_set;
                 const isOpen = String(set.state) === 'in progress';
@@ -616,17 +753,13 @@ IAUReleases.prototype = {
                 if (isOpen && String(set.is_default) !== 'true') open.push(text);
                 if (!newest[name]) newest[name] = { recorded: update.getValue('sys_recorded_at') || '', updated: update.getValue('sys_updated_on') || '', text: text };
             }
+            if (read >= IAUReleases.LIMITS.outside) cut = true;
         });
-        return { open: open, newest: newest };
+        return { open: open, newest: newest, cut: cut };
     },
 
-    _newerOutside: function(byName, sets, outside) {
-        const later = function(a, b) {
-            // sys_recorded_at is a counter written in hexadecimal: longer is larger.
-            const x = String(a || '').toLowerCase();
-            const y = String(b || '').toLowerCase();
-            return x.length !== y.length ? x.length > y.length : x > y;
-        };
+    _newerOutside: function(byName, outside) {
+        const later = this._isLater;
         return Object.keys(byName).filter(function(name) {
             const other = outside.newest[name];
             return other && other.recorded && byName[name].every(function(u) { return u.recorded && later(other.recorded, u.recorded); });
@@ -661,17 +794,18 @@ IAUReleases.prototype = {
      * update set still in progress. Records that came with ServiceNow, or were released before,
      * have no such update and are not reported.
      */
-    _openDependencies: function(updates, sets) {
-        const own = sets.map(function(s) { return s.sysId; });
+    _openDependencies: function(updates, ownSets) {
+        const own = new Set(ownSets);
+        let cut = false;
         const inside = {};
         updates.forEach(function(u) { if (u.facts.own) inside[u.facts.own] = true; });
-        const wanted = {};
+        const wanted = new Set();
         updates.forEach(function(u) {
             if (u.action === 'DELETE') return;
-            u.facts.references.forEach(function(id) { if (!inside[id] && Object.keys(wanted).length < IAUReleases.LIMITS.references) wanted[id] = true; });
+            u.facts.references.forEach(function(id) { if (!inside[id] && wanted.size < IAUReleases.LIMITS.references) wanted.add(id); });
         });
         const byUpdateName = {};
-        this._inChunks(Object.keys(wanted), function(part) {
+        this._inChunks(Array.from(wanted), function(part) {
             const file = new GlideRecord('sys_metadata');
             file.addQuery('sys_id', 'IN', part.join(','));
             file.query();
@@ -685,15 +819,20 @@ IAUReleases.prototype = {
             const update = new GlideRecord('sys_update_xml');
             update.addQuery('name', 'IN', part.join(','));
             update.addNotNullQuery('update_set');
+            update.orderByDesc('sys_recorded_at');
+            update.setLimit(IAUReleases.LIMITS.outside);
             update.query();
+            let read = 0;
             while (update.next()) {
+                read++;
                 const name = update.getValue('name');
                 const state = String(update.update_set.state);
-                if (own.indexOf(update.getValue('update_set')) > -1 || state === 'complete') settled[name] = true;
+                if (own.has(update.getValue('update_set')) || state === 'complete') settled[name] = true;
                 else if (state === 'in progress') open[name] = (update.getValue('type') ? update.getValue('type') + ': ' : '') + byUpdateName[name] + ' (' + update.update_set.getDisplayValue() + ')';
             }
+            if (read >= IAUReleases.LIMITS.outside) cut = true;
         });
-        return Object.keys(open).filter(function(name) { return !settled[name]; }).map(function(name) { return open[name]; });
+        return { open: Object.keys(open).filter(function(name) { return !settled[name]; }).map(function(name) { return open[name]; }), cut: cut };
     },
 
     /* ---------- The update set manager ---------- */
@@ -733,7 +872,7 @@ IAUReleases.prototype = {
     updatesOf: function(setId) {
         if (!gs.hasRole('admin') || !gs.hasRole(IAUReleases.ROLE.POWER)) return this._no(403, 'Managing update sets needs the admin and ' + IAUReleases.ROLE.POWER + ' roles.');
         const update = new GlideRecord('sys_update_xml');
-        update.addQuery('update_set', String(setId || ''));
+        update.addQuery('update_set', /^[0-9a-f]{32}$/.test(String(setId || '')) ? String(setId) : 'none');
         update.orderByDesc('sys_recorded_at');
         update.setLimit(500);
         update.query();
@@ -749,31 +888,125 @@ IAUReleases.prototype = {
         const helper = this._helper();
         if (!helper) return this._noHelper();
         const data = input || {};
-        const entry = { table: 'sys_update_set', id: String(data.sysId || ''), label: this._text(data.name), details: { updates: Array.isArray(data.updates) ? data.updates.slice(0, 100) : undefined } };
-        if (!this.governance.record('update_set.' + action, entry)) return this._noAudit();
+        const move = String(action) === 'move';
+        // Only what the helper will use: anything else could push the real ids out of the entry.
+        const ids = (Array.isArray(data.updates) ? data.updates : []).filter(function(id) { return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id); }).slice(0, 100);
+        const about = { table: 'sys_update_set', id: typeof data.sysId === 'string' ? data.sysId : '', label: move ? '' : this._text(data.name) };
+        const name = 'update_set.' + action;
+        if (!this.governance.record(name, Object.assign({ details: move ? ids.join(',') : '' }, about))) return this._noAudit();
         const outcome = helper.manage(String(action), data);
         if (!outcome.ok) {
-            entry.outcome = 'failed';
-            entry.details = outcome.message;
-            this.governance.record('update_set.' + action, entry);
+            this.governance.record(name, Object.assign({ outcome: 'failed', details: outcome.message }, about));
             return this._no(outcome.status, outcome.message);
+        }
+        if (move && outcome.movedIds.length < ids.length) {
+            const left = ids.filter(function(id) { return outcome.movedIds.indexOf(id) < 0; });
+            this.governance.record(name, Object.assign({ outcome: 'partial', details: 'Not moved: ' + left.join(',') }, about));
         }
         return this._ok(outcome);
     },
 
     /* ---------- Rules ---------- */
 
-    /** '' when the caller had no part in the release, otherwise why they cannot approve it. */
-    _dutyProblem: function(release, items) {
+    /**
+     * '' when the caller had no part in the release, otherwise why they cannot approve it.
+     * @param {boolean} workedOn whether the caller made changes that are in it.
+     */
+    _dutyProblem: function(release, workedOn) {
         if (!this.governance.getPolicy().separationOfDuties) return '';
         const me = gs.getUserName();
-        if (release.createdBy === me) return 'You created this release, so somebody else must approve it.';
-        if (release.submittedBy === me) return 'You submitted this release, so somebody else must approve it.';
-        if (items.some(function(i) { return i.addedBy === me; })) return 'You added an update set to this release, so somebody else must approve it.';
-        const contents = this._contents(release.set);
-        if (contents.problem) return contents.problem;
-        if (contents.sets.some(function(s) { return s.createdBy === me; }) || contents.updates.some(function(u) { return u.by === me; })) return 'You made changes that are in this release, so somebody else must approve it.';
-        return '';
+        const parts = [
+            [release.createdBy === me, 'You created this release'], [release.submittedBy === me, 'You submitted this release'],
+            [Object.keys(release.added).indexOf(me) > -1, 'You added an update set to this release'], [(release.editedBy || []).indexOf(me) > -1, 'You edited this release'],
+            [workedOn, 'You made changes that are in this release']
+        ];
+        const part = parts.find(function(p) { return p[0]; });
+        return part ? part[1] + ', so somebody else must approve it.' : '';
+    },
+
+    /** Whether the caller made an update set or a change of these contents, here or on the instance it came from. */
+    _workedOn: function(contents) {
+        const me = gs.getUserName().toLowerCase();
+        const isMe = function(name) { return String(name).toLowerCase() === me; };
+        return contents.sets.some(function(s) { return isMe(s.createdBy) || isMe(s.updatedBy); }) || contents.updates.some(function(u) { return u.people.some(isMe); });
+    },
+
+    /** The same for the page, without reading every payload. approve() always looks at the contents. */
+    _workedOnQuery: function(setId) {
+        const me = gs.getUserName();
+        const sets = this._setsUnder(setId);
+        if (sets.problem) return false;
+        if (sets.some(function(s) { return s.createdBy === me || s.updatedBy === me; })) return true;
+        const update = new GlideRecord('sys_update_xml');
+        update.addQuery('update_set', 'IN', [setId].concat(sets.map(function(s) { return s.sysId; })).join(','));
+        const text = me.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        update.addQuery('sys_created_by', me).addOrCondition('sys_updated_by', me).addOrCondition('payload', 'CONTAINS', '<sys_updated_by>' + text + '</sys_updated_by>');
+        update.setLimit(1);
+        update.query();
+        return update.hasNext();
+    },
+
+    /**
+     * Whether somebody acts as another user. When ServiceNow does not say, the answer is yes.
+     * The global helper asks again before it saves, so replacing this method gains nothing.
+     */
+    _isImpersonating: function() {
+        try {
+            return String(gs.getSession().isImpersonating()) !== 'false';
+        } catch (e) {
+            return true;
+        }
+    },
+
+    _impersonationProblem: function() {
+        if (!this.governance.getPolicy().separationOfDuties || !this._isImpersonating()) return '';
+        return 'This session impersonates another user, so it cannot submit or approve a release. End the impersonation and sign in as yourself.';
+    },
+
+    /**
+     * The description of the update set can be edited, the log cannot: the fingerprint must be the
+     * one that was submitted, and nobody who took part according to the log may approve.
+     * @returns {{status: number, message: string}|null}
+     */
+    _trailProblem: function(release) {
+        const trail = this.governance.releaseTrail(release.set);
+        if (!trail) return this._no(409, 'The application log has too many entries about this release to check them, or one that cannot be read. Cancel the release and create a new one.');
+        if (!trail.length) return this._no(409, 'The application log no longer shows who submitted this release and with which contents (ServiceNow removes old entries). Reopen the release and submit it again.');
+        // While a release waits for approval nothing else can happen to it.
+        if (trail[0].action !== 'release.submit') return this._no(409, 'According to the application log this release was changed after it was submitted. Reopen the release and submit it again.');
+        if (this._detail(trail[0], 'hash') !== release.hash) return this._no(409, 'The fingerprint in the update set is not the one that was submitted, according to the application log. Reopen the release and submit it again.');
+        if (!this.governance.getPolicy().separationOfDuties) return null;
+        const me = gs.getUserName();
+        // ServiceNow's own field: createdBy in the description can be edited.
+        const parent = new GlideRecord('sys_update_set');
+        if (parent.get(release.set) && parent.getValue('sys_created_by') === me) return this._no(403, 'You created this release, so somebody else must approve it.');
+        const members = this._memberIds(release);
+        const self = this;
+        const parts = trail.filter(function(e) {
+            if (e.action !== 'release.add_set') return ['release.create', 'release.update', 'release.remove_set', 'release.submit'].indexOf(e.action) > -1;
+            // An addition that was taken out again does not count; one that cannot be read does.
+            const added = self._detail(e, 'updateSet');
+            return !added || members.indexOf(added) > -1;
+        });
+        if (parts.some(function(e) { return e.realUser === IAUGovernance.UNKNOWN; })) return this._no(409, 'A step of this release was done while impersonating, and the application log does not know by whom. Cancel the release and create a new one.');
+        const mine = parts.some(function(e) { return e.user === me || e.realUser === me; });
+        return mine ? this._no(403, 'According to the application log you created, edited or submitted this release, or added an update set to it or took one out, so somebody else must approve it.') : null;
+    },
+
+    /** One value from the details of an audit entry. */
+    _detail: function(entry, name) {
+        try {
+            return JSON.parse(entry.details)[name] || '';
+        } catch (e) {
+            return '';
+        }
+    },
+
+    /** Other active releases with the same change request. */
+    _sameChange: function(release) {
+        const helper = this._helper();
+        if (!release.change || !helper) return [];
+        return this._all(helper).filter(function(r) { return r.set !== release.set && r.change === release.change && IAUReleases.ACTIVE.indexOf(r.state) > -1; }).map(function(r) { return r.number + ' ' + r.name; });
     },
 
     _changeProblem: function(release) {
@@ -786,30 +1019,31 @@ IAUReleases.prototype = {
         change.setLimit(1);
         change.query();
         if (!change.next()) return 'There is no change request ' + number + ' here.';
-        return change.getValue('approval') === 'approved' ? '' : 'The change request ' + number + ' is not approved.';
+        if (change.getValue('approval') !== 'approved') return 'The change request ' + number + ' is not approved.';
+        return change.getValue('active') === '1' ? '' : 'The change request ' + number + ' is closed or cancelled.';
     },
 
     _fields: function(input) {
         const data = input || {};
         const name = this._text(data.name).substring(0, IAUReleases.LIMITS.name).trim();
-        const targetDate = String(data.targetDate || '').trim();
-        const change = String(data.change || '').trim().toUpperCase();
+        const targetDate = this._text(data.targetDate);
+        const change = this._text(data.change).toUpperCase();
         let problem = '';
         if (!name) problem = 'Give the release a name.';
-        else if (targetDate && !this._isDate(targetDate)) problem = 'The date must be a real date, as YYYY-MM-DD.';
+        else if (targetDate && !this._isDate(targetDate)) problem = 'The date must be a real date from the year 2000 on, as YYYY-MM-DD.';
         else if (change && !/^[A-Z0-9_-]{1,40}$/.test(change)) problem = 'The change request number is not valid.';
         return { name: name, description: this._text(data.description), targetDate: targetDate, change: change, problem: problem };
     },
 
     _isDate: function(text) {
         const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-        if (!parts) return false;
+        if (!parts || Number(parts[1]) < 2000) return false;
         const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])));
         return date.getUTCMonth() === Number(parts[2]) - 1 && date.getUTCDate() === Number(parts[3]);
     },
 
     _text: function(value) {
-        return String(value === undefined || value === null ? '' : value).replace(/\s+/g, ' ').trim().substring(0, IAUReleases.LIMITS.text);
+        return (typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim().substring(0, IAUReleases.LIMITS.text);
     },
 
     /** The name of the parent set, from the template the administrator set. */
@@ -824,16 +1058,16 @@ IAUReleases.prototype = {
         return problem ? this._no(400, problem) : null;
     },
 
-    _audit: function(action, release, details, outcome) {
-        return this.governance.record(action, { table: 'sys_update_set', id: release.set, label: release.number + ' ' + release.name, details: details, outcome: outcome });
+    /** @param {string} [of] for a step that failed: governance.lastEntry after its first entry. */
+    _audit: function(action, release, details, outcome, of) {
+        return this.governance.record(action, { of: of, table: 'sys_update_set', id: release.set, label: release.number + ' ' + release.name, details: details, outcome: outcome });
     },
 
     _helper: function() {
         try {
             const Helper = global[IAUReleases.HELPER];
             const helper = typeof Helper === 'function' ? new Helper() : null;
-            // An older helper has no release methods.
-            return helper && typeof helper.setReleaseMember === 'function' ? helper : null;
+            return helper && helper.releaseRules >= IAUReleases.HELPER_RULES ? helper : null;
         } catch (e) {
             return null;
         }
@@ -843,8 +1077,12 @@ IAUReleases.prototype = {
     _no: function(status, message) { return { status: status, message: message }; },
     _noHelper: function() { return this._no(501, 'The global helper ' + IAUReleases.HELPER + ' is missing or too old. Run the installer again.'); },
     _noAudit: function() { return this._no(500, 'The audit entry could not be written, so nothing was changed.'); },
-    _failed: function(action, release, outcome) {
-        this._audit(action, release, outcome.message, 'failed');
+    _refused: function(action, release, status, message) {
+        this._audit(action, release, message, 'refused');
+        return this._no(status, message);
+    },
+    _failed: function(action, release, outcome, of) {
+        this._audit(action, release, outcome.message, 'failed', of);
         return this._no(outcome.status || 500, outcome.message);
     },
 

@@ -38,11 +38,12 @@ function extractCommands() {
 }
 
 const commands = extractCommands();
+// Functions as replacements: in a string, "$&" and the like in the inserted source would be expanded.
 const script = detemplate(read('docs/docs.template.js')
-    .replace('__COMMANDS__', JSON.stringify(commands))
-    .replace('__LOADER__', JSON.stringify(read('src/global/iau_loader.js')))
-    .replace('__HELPER__', JSON.stringify(read('src/global/iau_update_sets.js')))
-    .replace('__ATF__', JSON.stringify(tests.map(({ name, type, checks }) => ({ name, type, checks })))));
+    .replace('__COMMANDS__', () => JSON.stringify(commands))
+    .replace('__LOADER__', () => JSON.stringify(read('src/global/iau_loader.js')))
+    .replace('__HELPER__', () => JSON.stringify(read('src/global/iau_update_sets.js')))
+    .replace('__ATF__', () => JSON.stringify(tests.map(({ name, type, checks }) => ({ name, type, checks })))));
 
 const html = [
     '<title>GlideWright – Instance Administrator Utilities</title>',

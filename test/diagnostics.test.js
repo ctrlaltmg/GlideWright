@@ -5,6 +5,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const D = require('../src/client/iau_diagnostics.js');
 
 /** The ServiceNow rules found (the JavaScript and readability rules are tested on their own). */
@@ -76,7 +77,7 @@ test('literals, eval, logging and empty catch blocks', () => {
     assert.equal(D.lintScript("gs.log('x');", { scoped: true }).findings[0].severity, 'error');
     // gs.log is a valid API in the global scope: nothing to report there.
     assert.deepEqual(rules("gs.log('x');", { scoped: false }), []);
-    assert.equal(fixed("gs.log('x', 'Src');", { scoped: true }), "gs.info('Src' + \": \" + 'x');");
+    assert.equal(fixed("gs.log('x', 'Src');", { scoped: true }), "gs.info(('Src') + \": \" + ('x'));");
 });
 
 test('client script rules', () => {
@@ -260,8 +261,9 @@ test('version rules only when the version is known: var and let in ES2021, inner
     assert.match(eq(2021), /262\.ecma-international\.org\/12\.0\/#sec-strict-equality-comparison/);
 });
 
-test('== is fixed to === only when no side can be a GlideRecord field; == null is allowed', () => {
-    assert.equal(fixed('if (a == 1) {}', {}), 'if (a === 1) {}');
+test('== is fixed to === only when both sides always have the same type; == null is allowed', () => {
+    assert.equal(fixed("if (typeof a == 'string') {}", {}), "if (typeof a === 'string') {}");
+    assert.equal(fixed('if (a == 1) {}', {}), 'if (a == 1) {}', 'a may be "1"');
     const glide = D.lintScript("if (gr.state == '2') { x(); }").findings.find((x) => x.rule === 'eqeqeq');
     assert.equal(glide.edits, null);
     assert.match(glide.detail, /GlideRecord field/);
@@ -368,7 +370,7 @@ test('gs.log in a global script is fine; in a scoped one it is an error with a f
     assert.ok(!rules(code, { kind: 'server', scoped: false }).includes('gs-log'));
     const finding = D.lintScript(code, { kind: 'server', scoped: true }).findings.find((f) => f.rule === 'gs-log');
     assert.equal(finding.severity, 'error');
-    assert.equal(D.applyEdits(code, finding.edits), "gs.info('MyJob' + \": \" + 'done');");
+    assert.equal(D.applyEdits(code, finding.edits), "gs.info(('MyJob') + \": \" + ('done'));");
 });
 
 test('let and const are an error in an ES5 script and fine in ES2021, where var is a suggestion', () => {
@@ -441,4 +443,272 @@ test('the ECMAScript links point to the section of the version the script runs a
     const urls = (ecma) => D.lintScript('if (a == 1) {}', { kind: 'server', ecma }).findings.find((f) => f.rule === 'eqeqeq').refs.map((r) => r.url).join(' ');
     assert.match(urls(5), /262\.ecma-international\.org\/5\.1\/#sec-11\.9\.6/);
     assert.match(urls(2021), /262\.ecma-international\.org\/12\.0\/#sec-strict-equality-comparison/);
+});
+
+/* ---------- Quick fixes keep what the code does ---------- */
+
+/** Runs code and gives what it returned or threw, and what it logged, as text to compare. */
+function outcome(code, values = {}) {
+    const logged = [];
+    const gs = { info: (message) => logged.push(String(message)), log: (...args) => logged.push(args.length < 2 ? String(args[0]) : args[1] + ': ' + args[0]) };
+    let result;
+    // Errors come from the sandbox, so they are named, not compared by class.
+    try { result = vm.runInNewContext('(function() {' + code + '\n})()', { gs, ...values }); } catch (error) { result = 'throws ' + error.name; }
+    return JSON.stringify([typeof result, String(result), logged]);
+}
+/** Applies every quick fix, as often as the page would offer one. */
+function fixAll(code, options) {
+    let now = code;
+    for (let round = 0; round < 6; round++) {
+        const next = fixed(now, options);
+        if (next === now) return now;
+        now = next;
+    }
+    assert.fail('the fixes do not come to an end: ' + JSON.stringify(code));
+}
+
+test('the == fix never changes a result, whatever the values', () => {
+    const sides = ['a', 'b', '1', '"1"', '0', '""', 'true', 'false', '"true"', 'undefined', 'null', 'typeof a', '(typeof b)', '"string"', '"number"', '/x/', '("1")', '-1', '1n', 'a.length'];
+    const values = [undefined, null, 0, 1, '0', '1', '', 'true', true, false, NaN, [], [1], { length: 1 }, 'string'];
+    let changed = 0;
+    for (const left of sides) {
+        for (const right of sides) {
+            for (const operator of ['==', '!=']) {
+                const code = 'return ' + left + ' ' + operator + ' ' + right + ';';
+                const after = fixAll(code, { ecma: 2021 });
+                if (after === code) continue;
+                changed++;
+                for (const a of values) for (const b of [1, '1', null]) assert.equal(outcome(after, { a, b }), outcome(code, { a, b }), code);
+            }
+        }
+    }
+    assert.ok(changed > 20, 'the fix is still offered: ' + changed);
+});
+
+test('the gs.log fix writes the same line, also when the arguments have operators', () => {
+    const parts = ["'x'", 'a', 'a + b', 'a - b', 'a ? b : 1', 'a || b', 'a && b', 'a ?? b', 'a, b', '1 + 1', 'a == b', '[a, b].join("-")', '`t`', '() => 1'];
+    let changed = 0;
+    for (const message of parts.filter((part) => part !== 'a, b')) {
+        for (const source of parts.filter((part) => part !== 'a, b')) {
+            const code = 'gs.log(' + message + ', ' + source + ');';
+            const after = fixAll(code, { scoped: true, ecma: 2021, config: { rules: { eqeqeq: 'off' } } });
+            if (after === code) continue;
+            changed++;
+            assert.ok(!after.includes('gs.log'), after);
+            for (const [a, b] of [[5, 2], ['p', 'q'], [null, 'q'], [0, undefined]]) assert.equal(outcome(after, { a, b }), outcome(code, { a, b }), code);
+        }
+    }
+    assert.ok(changed > 80, String(changed));
+    // The source is put first: a source that does something would do it too early.
+    for (const source of ['next()', 'i++', 'a = 2']) assert.equal(fixAll('gs.log(next(), ' + source + ');', { scoped: true }), 'gs.log(next(), ' + source + ');');
+});
+
+test('let becomes const only when nothing writes to it', () => {
+    const writes = ['x = 2', 'x += 1', 'x++', '--x', '[x] = [2]', '[[x]] = [[2]]', '[...x] = [2]', '({ x } = { x: 2 })', '({ a: x } = { a: 2 })', '({ x = 3 } = {})', '({ a: { b: x } } = { a: { b: 2 } })', '({ ...x } = { b: 2 })', '(x) = 2', '[x = 5] = []',
+        'for (x of [1, 2]) {}', 'for (x in { a: 1 }) {}', 'for ([x] of [[1]]) {}', '(() => { x = 4; })()'];
+    for (const write of writes) {
+        const code = 'let x = 1;\n' + write + ';\nreturn String(x);';
+        const after = fixAll(code, { ecma: 2021 });
+        assert.match(after, /^let x/, write);
+        assert.equal(outcome(after), outcome(code), write);
+    }
+    for (const read of ['y = x', '[y] = [x]', '({ a: y = x } = {})', 'y = { x }', 'y = [x]', 'for (y of [x]) {}', 'y[x] = 1', '({ [x]: y } = {})']) {
+        const code = 'var y = [];\nlet x = 1;\n' + read + ';\nreturn JSON.stringify(y);';
+        const after = fixAll(code, { ecma: 2021 });
+        assert.match(after, /const x/, read);
+        assert.equal(outcome(after), outcome(code), read);
+    }
+});
+
+test('formatting fixes leave texts alone and come to an end', () => {
+    const tick = '`';
+    const texts = [
+        'return ' + tick + 'a  \n\t b\n\n\n\n\n  c\u00a0' + tick + ';',
+        'return ' + tick + 'a $' + '{' + tick + 'b  \n\t\n\n\n\n c' + tick + '}  \n\tq' + tick + ';',
+        "return 'a  \\\n\t b\\\n   c';",
+        'if (true) {\n\treturn ' + tick + '\n\n\n\n\tx  \n' + tick + ';  \n}'
+    ];
+    const styles = [{}, { indent: 'tabs' }, { indent: 'spaces', indentSize: 2 }, { indent: 'spaces', indentSize: 4, maxEmptyLines: 0 }];
+    for (const code of texts) {
+        for (const style of styles) {
+            const after = fixAll(code, { ecma: 2021, config: { style } });
+            assert.equal(outcome(after), outcome(code), JSON.stringify(code));
+            // Also while the code does not compile, when there is no parser to ask.
+            const broken = 'var = ;\n' + code;
+            assert.ok(fixAll(broken, { ecma: 2021, config: { style } }).includes(code.includes("'a") ? "a  \\\n\t b" : 'a  \n\t b') || !code.includes('a  \n\t b'), 'broken: ' + JSON.stringify(code));
+        }
+    }
+    const blanks = ['', '\n', '  \n', '\t\n'];
+    for (const a of blanks) for (const b of blanks) for (const c of blanks) for (const end of ['', '\n', '  ', 'f();']) for (const style of styles) fixAll('f();\n' + a + b + c + '\n' + end, { config: { style } });
+    for (const lead of ['  ', '   ', '    ', '\t', ' \t', '\t  ', '     ']) for (const style of styles) fixAll('if (a) {\n' + lead + 'b();\n}\n', { config: { style } });
+});
+
+test('other fixes: only where the result is the same', () => {
+    for (const code of ['return typeof new String;', 'return new String("a") + 1;', 'return new Number("4") + 1;', 'return parseInt("08");', 'return parseInt("12px") + 1;', 'return parseInt(...["11", 2]);', 'var o = { a: 1 };; return o.a;', 'function f() {};(function() {})(); return typeof f;']) {
+        const after = fixAll(code, { ecma: 2021 });
+        assert.equal(outcome(after), outcome(code), code);
+    }
+    assert.equal(fixed('var w = new String;'), 'var w = new String;');
+    assert.equal(fixed('var n = parseInt(...parts);', { ecma: 2021, config: { rules: { 'no-var': 'off' } } }), 'var n = parseInt(...parts);');
+});
+
+test('empty lines: none allowed works, and the end of the file is no empty line', () => {
+    const zero = { config: { style: { maxEmptyLines: 0 } } };
+    assert.ok(all('a();\n\nb();', zero).includes('no-multiple-empty-lines:2'));
+    assert.equal(fixed('a();\n\nb();', zero), 'a();\nb();');
+    assert.ok(!all('a();\nb();\n', zero).some((r) => r.startsWith('no-multiple')));
+    assert.ok(!all('a();\n\n\n').some((r) => r.startsWith('no-multiple')));
+    assert.equal(fixed('a();\n\n\n\n'), 'a();\n\n\n');
+});
+
+/* ---------- Missed cases and false alarms ---------- */
+
+test('a query on a record made before the loop is a query in the loop', () => {
+    const start = "var u = new GlideRecord('sys_user');\n";
+    assert.ok(all(start + 'while (gr.next()) {\n  if (u.get(gr.getValue("a"))) x();\n}').includes('query-in-loop:3'));
+    assert.ok(all(start + 'ids.forEach(function(id) {\n  u.query();\n});').includes('query-in-loop:3'));
+    assert.ok(!rules(start + 'u.query();\nwhile (u.next()) {\n  list.push(u.getValue("a"));\n}').includes('query-in-loop'));
+    assert.equal(rules("while (x()) {\n  var g = new GlideRecord('task');\n  g.setLimit(1);\n  g.query();\n}").filter((r) => r === 'query-in-loop').length, 1, 'reported once');
+});
+
+test('field objects: stored in an object, dot-walked, and the cases that are fine', () => {
+    const gr = "var gr = new GlideRecord('incident');\n";
+    for (const code of ['out.push({ id: gr.sys_id });', "out.push({ 'id': 1, name: gr.caller_id.name, x: 2 });", 'out.push(gr.caller_id.name);']) assert.ok(rules(gr + code).includes('glide-element-copy'), code);
+    for (const code of ['out.push({ id: gr.getValue("sys_id") });', 'out.push({ id: String(gr.sys_id) });', 'out.push({ id: gr.sys_id.toString() });', 'out.push({ gr: 1 });']) assert.ok(!rules(gr + code).includes('glide-element-copy'), code);
+    for (const code of ['if (gr.state === "2") x();', 'if ("2" === gr.state) x();', 'if (gr.caller_id.name === "x") y();', 'if (gr.state !== null) y();']) assert.ok(rules(gr + code).includes('glide-element-strict'), code);
+    for (const code of ['if (gr.state === undefined) x();', 'if (undefined !== gr.state) x();', 'if (typeof gr.state === "string") x();', 'if (typeof (gr.state) === "string") x();', 'if (n === gr.number.toString()) x();', 'if (gr.number.toString() === n) x();', 'if (n === gr.getValue("a")) x();']) {
+        assert.ok(!rules(gr + code).includes('glide-element-strict'), code);
+    }
+});
+
+test('encoded queries: template literals with a value in them', () => {
+    const gr = "var gr = new GlideRecord('incident');\n";
+    assert.ok(rules(gr + 'gr.addEncodedQuery(`active=true^number=$' + '{n}`);', { ecma: 2021 }).includes('encoded-query-concat'));
+    assert.ok(!rules(gr + 'gr.addEncodedQuery(`active=true`);', { ecma: 2021 }).includes('encoded-query-concat'));
+    assert.ok(!rules(gr + "gr.addEncodedQuery('a=$" + "{n}');").includes('encoded-query-concat'), 'plain text');
+});
+
+test('current.update with a reason, new Function, and catch without a name', () => {
+    assert.ok(rules("current.update('reason');", { table: 'sys_script', when: 'before' }).includes('current-update'));
+    assert.ok(rules("var f = new Function('a', 'return a');").includes('eval'));
+    assert.ok(rules('try { a(); } catch {}', { ecma: 2021 }).includes('empty-catch'));
+    assert.ok(!rules('try { a(); } catch { /* fine */ }', { ecma: 2021 }).includes('empty-catch'));
+    assert.ok(!rules('p.catch({});').includes('empty-catch'));
+});
+
+test('APIs that scoped applications do not have', () => {
+    const lines = ['gs.nowDateTime();', "gs.print('x');", 'var s = Packages.java.lang.String;'];
+    for (const code of lines) {
+        assert.ok(rules(code, { scoped: true }).includes('global-only-api'), code);
+        assert.ok(!rules(code, { scoped: false }).includes('global-only-api'), code);
+        assert.ok(!rules(code, { scoped: true, kind: 'client' }).includes('global-only-api'), code);
+    }
+    for (const code of ['my.gs.print(1);', 'x.Packages.y();', 'gs.printer();']) assert.ok(!rules(code, { scoped: true }).includes('global-only-api'), code);
+});
+
+test('an unchecked get(): not when it is validated or assigned over two lines', () => {
+    const gr = "var gr = new GlideRecord('incident');\n";
+    for (const code of ['gr.get(id);\nx();', 'if (a) {\n  gr.get(id);\n}', 'x()\ngr.get(id)', 'gr.get(a);\ngr.get(b);\nif (gr.isValidRecord()) x();']) assert.ok(rules(gr + code).includes('get-unchecked'), code);
+    for (const code of ['gr.get(id);\nif (gr.isValidRecord()) x();', 'gr.get(id);\nif (!gr.isValidRecord()) return;', 'var ok =\n  gr.get(id);', 'var ok = a &&\n  gr.get(id);', 'x(\n  gr.get(id));']) assert.ok(!rules(gr + code).includes('get-unchecked'), code);
+});
+
+test('onChange: isLoading has to be used, being a parameter is not enough', () => {
+    const script = (body, parameters = 'control, oldValue, newValue, isLoading, isTemplate') => 'function onChange(' + parameters + ') {\n' + body + '\n}';
+    const found = (code) => rules(code, { kind: 'client', type: 'onChange' }).includes('onchange-is-loading');
+    assert.ok(found(script('g_form.setValue("a", newValue);')));
+    assert.ok(found(script('x.isLoading = 1;')));
+    assert.ok(!found(script('if (isLoading || newValue === "") return;')));
+    assert.ok(!found(script('if (loading) return;', 'c, o, n, loading')));
+    assert.ok(found(script('if (isLoading) return;', 'c, o, n, loading')));
+});
+
+test('one variable for several tables: each field belongs to the table it held then', () => {
+    const code = "var gr = new GlideRecord('incident');\ngr.addQuery('caller_id', u);\ngr = new GlideRecord('sys_user');\ngr.addQuery('user_name', n);\ngr = new GlideRecord(t);\ngr.addQuery('anything', 1);";
+    assert.deepEqual(D.lintScript(code).references.map((r) => r.table + '.' + (r.field || '') + ':' + r.line), ['incident.:1', 'sys_user.:3', 'incident.caller_id:2', 'sys_user.user_name:4']);
+    const catalog = "var gr = new GlideRecord('sc_req_item');\ngr.addQuery('variables.color', 1);\ngr.addQuery('ref_incident.number', 1);";
+    assert.deepEqual(D.lintScript(catalog).references.map((r) => r.field), [undefined]);
+});
+
+test('fall through: every way out of a case counts, also inside if, try and blocks', () => {
+    const inCase = (body) => all('function f(v) {\n  switch (v) {\n    case 1:\n' + body + '\n    case 2:\n      b();\n  }\n}\nf(1);').some((r) => r.startsWith('no-fallthrough'));
+    for (const body of ['if (a) return 1; else return 2;', 'if (a) { break; } else { throw x; }', 'try { return a(); } catch (e) { return 1; }', 'try { a(); } finally { return 1; }', '{ { a(); break; } }', 'return 1; function g() {}']) assert.ok(!inCase(body), body);
+    for (const body of ['if (a) return 1;', 'try { return a(); } catch (e) { c(e); }', 'for (;;) { break; }', 'a();']) assert.ok(inCase(body), body);
+});
+
+test('names that every object has are names like any other', () => {
+    const names = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'];
+    for (const name of names) {
+        assert.ok(!all('var o = { ' + name + ': 1 };').some((r) => r.startsWith('no-dupe-keys')), name);
+        assert.ok(!all('switch (v) { case ' + name + ': a(); break; }').some((r) => r.startsWith('no-duplicate-case')), name);
+        assert.ok(all('function f() { ' + name + ' = 1; }').some((r) => r.startsWith('no-implicit-global')), name);
+        assert.doesNotThrow(() => D.lintScript('var ' + name + " = new GlideRecord('task'); " + name + ".addQuery('a', 1);"));
+    }
+});
+
+test('field conditions: the operators of related and dynamic filters', () => {
+    for (const operator of ['DYNAMIC90d1921e5f510100a9ad2572f2b477fe', 'RELATIVEGT@day@ago@1', 'MORETHANopened_at@day@after@1', 'LESSTHANopened_at@day@after@1', 'GT_FIELDopened_at', '=1', '']) assert.ok(D.conditionNames('active=true^state' + operator, 'state'), operator);
+    for (const condition of ['stateful=1', 'my_state=1', '']) assert.ok(!D.conditionNames(condition, 'state'), condition);
+});
+
+/* ---------- Long and strange text ---------- */
+
+test('401 is a refused login only as a number of its own', () => {
+    const rule = (message) => D.analyzeLogEntries([{ message, level: 'error' }])[0].rule;
+    assert.equal(rule('Method failed: HTTP 401'), 'auth');
+    assert.notEqual(rule('Order 84013 was not found'), 'auth');
+    assert.notEqual(rule('Took 1401 rows'), 'auth');
+});
+
+test('the error is still recognised at the end of a long message', () => {
+    const [group] = D.analyzeLogEntries([{ message: 'x '.repeat(20000) + 'java.sql.SQLException: Duplicate entry', level: 'error' }]);
+    assert.equal(group.rule, 'database');
+    const [named] = D.analyzeLogEntries([{ message: 'Error: "MyUtil" is not defined', level: 'error' }]);
+    assert.match(named.title, /MyUtil/);
+    assert.equal(D.analyzeLogEntries([{ message: 'sn_app.Util is not defined', level: 'error' }])[0].rule, 'missing-servicenow-app');
+});
+
+/** Time that grows with the square of the text takes minutes here; the limit leaves a slow computer plenty. */
+test('long text is searched in a time that grows with its length', () => {
+    const start = process.hrtime.bigint();
+    for (const part of ['a', 'a.', 'a-', 'a@', 'AB', 'sn_a.', '"', 'ACL [', 'exceeded ', '1', 'Cannot read property ']) {
+        const entries = Array.from({ length: 50 }, (_, i) => ({ message: String.fromCharCode(65 + i % 26, 97 + i % 25) + part.repeat(Math.ceil(8000 / part.length)), source: 'com.glide.ui.ServletErrorListener', level: 'error' }));
+        D.analyzeLogEntries(entries);
+    }
+    for (const part of ['a', '$', '_', '1', ' ', '\n', '\t', '`', '(', '{', 'a.', 'a=', 'for(', 'function(', 'gr', '.push(', "'", '/']) {
+        for (const before of ['', "var gr = new GlideRecord('x');\n"]) D.lintScript(before + part.repeat(Math.ceil(64000 / part.length)), { scoped: true, table: 'sys_script', ecma: 2021 });
+    }
+    for (const code of ['try { a(); } catch (', 'x = new Function', 'gr.get', 'function onChange']) {
+        for (const gap of [' ', '\n', '/**/']) for (const end of ['', '#', 'e) {}']) D.lintScript(code + gap.repeat(Math.ceil(64000 / gap.length)) + end, { scoped: true, ecma: 2021 });
+    }
+    // The parser quotes a broken expression in its message.
+    const [broken] = D.lintScript('var r = /a' + ' '.repeat(128000) + '(/;', { ecma: 2021 }).findings.filter((f) => f.rule === 'syntax-error');
+    assert.ok(broken.detail.length < 400);
+    D.lintScript(Array.from({ length: 2000 }, (_, i) => 'var g' + i + " = new GlideRecord('x');").join('\n'), { ecma: 2021 });
+    assert.ok(Number(process.hrtime.bigint() - start) / 1e9 < 20);
+});
+
+test('code nested too deep to parse is said to be that, not a syntax error', () => {
+    for (const code of ['current' + '.a'.repeat(32000) + ';', 'x = ' + '('.repeat(30000) + '1' + ')'.repeat(30000) + ';', 'x = ' + '['.repeat(30000) + ']'.repeat(30000) + ';']) {
+        for (const ecma of [5, 2021]) {
+            const found = rulesOf(code, ecma);
+            assert.ok(found.includes('too-deep'), found.join());
+            assert.ok(!found.includes('syntax-error') && !found.includes('es-version'), found.join());
+        }
+    }
+});
+function rulesOf(code, ecma) { return D.lintScript(code, { ecma }).findings.map((f) => f.rule); }
+
+/* ---------- Texts ---------- */
+
+test('what the rules say about setWorkflow(false) and sys_ids', () => {
+    assert.match(D.LINT_RULES['set-workflow-false'].why, /sys_updated fields still change/);
+    assert.match(D.LINT_RULES['hardcoded-sys-id'].title, /looks like/);
+});
+
+test('a comment of 200,000 characters inside catch ( ) is no problem', () => {
+    const code = 'try { a(); } catch (/*' + 'x'.repeat(200000) + '*/';
+    const start = process.hrtime.bigint();
+    D.lintScript(code + 'e', { ecma: 2021 });
+    assert.ok(Number(process.hrtime.bigint() - start) / 1e9 < 3, 'took over 15 seconds before');
+    for (const empty of ['catch(e){}', 'catch ( e ) { }', 'catch {}', 'catch () {}']) assert.ok(rules('try { a(); } ' + empty, { ecma: 2021 }).includes('empty-catch'), empty);
 });

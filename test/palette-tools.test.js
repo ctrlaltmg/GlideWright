@@ -101,6 +101,10 @@ test('a command the administrator turned off does not run; guarded ones wait for
     assert.equal(policy(open).policyProblem('script'), null);
     const waiting = policy({ loaded: false, policy: open.policy });
     assert.match(waiting.policyProblem('imp'), /waits for the policy/);
+    for (const cmd of ['list.copy', 'attach.paste', 'domain', 'tx.cancel']) {
+        assert.match(waiting.policyProblem(cmd), /waits for the policy/);
+        assert.equal(policy(strict).policyProblem(cmd), null);
+    }
     assert.equal(waiting.policyProblem('inc'), null);
 });
 
@@ -120,6 +124,7 @@ test('regulated: no audit entry, no action. Otherwise the action goes on with a 
     assert.equal(await normal.audited('list.copy'), true);
     assert.deepEqual(normal.said, ['warn']);
     assert.equal(await policy(strict).audited('list.copy'), true);
+    assert.equal(await policy({ loaded: false, policy: open.policy }, fail).audited('list.copy'), false, 'an unknown policy counts as the strict one');
 });
 
 test('every event the palette reports is one the server accepts', () => {
@@ -135,6 +140,7 @@ test('every event the palette reports is one the server accepts', () => {
 const pure = new Function([
     cut('    const COPY_URL_LIMIT', '    async function copyRecordToNew'),
     'const formFieldNames = (form) => form.names;',
+    'const shortText = (text) => text;',
     cut('    /** Value and state (hidden', '    let formLogTimer'),
     cut('    const otherOpenEdits', '    /** @returns {Promise<object[]>} the open changes'),
     cut('    const ATTACHMENT_PREVIEW_BYTES', '    function showAttachmentPaste'),

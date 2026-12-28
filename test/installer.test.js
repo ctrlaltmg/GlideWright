@@ -14,9 +14,9 @@ function fakeInstance(more = {}) {
         installApp(dir) { calls.push(['installApp', dir]); },
         installLoader(input) { calls.push(['installLoader', input.name]); return { created: true, changed: true }; },
         loadInPortals(input) { calls.push(['loadInPortals', input.loader]); return { themes: 9, added: 9 }; },
-        verify(input) { calls.push(['verify', input.scope]); return more.verify ? more.verify(input) : { url: probe.url, checks: [{ name: 'Application ' + input.scope, ok: true }] }; },
+        verify(input) { calls.push(['verify', input.scope, input]); return more.verify ? more.verify(input) : { url: probe.url, checks: [{ name: 'Application ' + input.scope, ok: true }] }; },
         runSuite(name) { calls.push(['runSuite', name]); return more.suite || { ok: true, status: 0, body: {}, text: '' }; },
-        open(url) { calls.push(['open', url]); return true; }
+        open(url) { calls.push(['open', url]); return more.opens ?? true; }
     };
 }
 
@@ -149,4 +149,50 @@ test('uninstall looks for the loader and helper under the names setup gave them'
         await run({ instance, ui: fakeUi(), project: fakeProject(), state: fakeState() }, { yes: true, tests: 'none', scope });
         assert.equal(instance.calls.find((c) => c[0] === 'installLoader')[1], partNames(scope).loader);
     }
+});
+
+test('without the loader the install succeeds: no check for it, and no portals', async () => {
+    const instance = fakeInstance();
+    const ui = fakeUi({ 'global loader': false });
+    const report = await run({ instance, ui, project: fakeProject(), state: fakeState() }, { portals: true, tests: 'none' });
+    assert.equal(report.ok, true);
+    assert.ok(!instance.calls.some((c) => c[0] === 'installLoader' || c[0] === 'loadInPortals'));
+    const checked = instance.calls.find((c) => c[0] === 'verify')[2];
+    assert.equal(checked.loader, null);
+    assert.equal(checked.helper, null);
+    assert.ok(ui.said.some((line) => /Skipped the portals/.test(line)));
+});
+
+test('a loader from an earlier install is still checked and can go in portals', async () => {
+    const loaders = [{ name: 'x_acme_iau_loader', active: true }, { name: 'iau_loader', active: true }];
+    const instance = fakeInstance({ probe: { loaders } });
+    await run({ instance, ui: fakeUi({ 'global loader': false }), project: fakeProject(), state: fakeState() }, { portals: true, tests: 'none' });
+    assert.equal(instance.calls.find((c) => c[0] === 'verify')[2].loader, 'x_acme_iau_loader');
+    assert.ok(instance.calls.some((c) => c[0] === 'loadInPortals'));
+    const inactive = fakeInstance({ probe: { loaders: [{ name: 'x_acme_iau_loader', active: false }] } });
+    await run({ instance: inactive, ui: fakeUi({ 'global loader': false }), project: fakeProject(), state: fakeState() }, { portals: true, tests: 'none' });
+    assert.equal(inactive.calls.find((c) => c[0] === 'verify')[2].loader, null);
+});
+
+test('every UI Script of the app is checked after the install', async () => {
+    const instance = fakeInstance();
+    await run({ instance, ui: fakeUi(), project: fakeProject(), state: fakeState() }, { yes: true, tests: 'none' });
+    const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/fluent/client.now.ts'), 'utf8');
+    const names = [...source.matchAll(/name: 'x_iau_app\.(iau_\w+)'/g)].map((match) => 'x_acme_iau.' + match[1]);
+    assert.ok(names.length >= 5);
+    assert.deepEqual([...instance.calls.find((c) => c[0] === 'verify')[2].scripts].sort(), [...new Set(names)].sort());
+});
+
+test('pages open on the origin of the instance only', async () => {
+    const address = async (verified, probed) => {
+        const instance = fakeInstance({ opens: false, probe: { url: probed }, verify: () => ({ url: verified, checks: [] }) });
+        const ui = fakeUi();
+        await run({ instance, ui, project: fakeProject(), state: fakeState() }, { yes: true });
+        assert.ok(ui.said.some((line) => /Open this page of the instance yourself/.test(line)));
+        return instance.calls.find((c) => c[0] === 'open')[1].replace(/\/atf_test_runner.*/, '');
+    };
+    assert.equal(await address('https://acme.example/some/path?x=1', ''), 'https://acme.example');
+    assert.equal(await address('http://acme.example/', 'https://real.example/'), 'https://real.example');
+    assert.equal(await address('https://user:pw@evil.example/', 'https://real.example/'), 'https://real.example');
+    assert.equal(await address('" & calc & "', null), '');
 });

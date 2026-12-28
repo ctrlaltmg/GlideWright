@@ -9,6 +9,7 @@
  *   instance_administrator_utilities_<v>.zip                the SDK's own package (now-sdk pack)
  *   retarget.html                                           puts the XML files under another scope, in the browser
  *   README.md                                               what each file is, with SHA-256 checksums
+ *   SHA256SUMS                                              the checksums, for shasum -a 256 -c SHA256SUMS
  *
  * The update sets hold exactly the records now-sdk build writes to dist/app, so an XML install
  * and an SDK install give the same app. Their own ids derive from the scope and the version, so
@@ -22,6 +23,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { sdk } = require('./lib/sdk');
+const { globalRecordIds } = require('./lib/release-ids');
 
 const root = path.join(__dirname, '..');
 const pkg = require('../package.json');
@@ -145,7 +147,7 @@ if (deletions.length) console.log('release: ' + deletions.length + ' removed rec
 
 // The loader is a global record, so it is not in the app: a UI Script record of its own, with a
 // fixed sys_id per scope.
-const LOADER_ID = pkg.servicenow.retargetedFrom ? md5(SCOPE + ':78af0f46c3b013104a75fe3d05013143') : '78af0f46c3b013104a75fe3d05013143';
+const { loader: LOADER_ID, helper: HELPER_ID } = globalRecordIds({ scope: SCOPE, retargeted: Boolean(pkg.servicenow.retargetedFrom) });
 const loaderScript = fs.readFileSync(path.join(root, 'src/global', LOADER + '.js'), 'utf8');
 const loaderRecord = [
     '<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_ui_script"><sys_ui_script action="INSERT_OR_UPDATE">',
@@ -169,7 +171,6 @@ const loaderRecord = [
 
 // The update set helper (us.add): a Global Script Include, as GlideUpdateManager2 is global only.
 const HELPER = SCOPE + '_UpdateSets';
-const HELPER_ID = md5(SCOPE + ':update-sets-helper');
 const helperRecord = [
     '<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include"><sys_script_include action="INSERT_OR_UPDATE">',
     '<access>public</access>',
@@ -198,7 +199,7 @@ const names = {
 };
 const descriptions = {
     batch: 'Batch for ' + APP_NAME + ' ' + VERSION + '. Children: the app update set and the global loader update set. Import, preview and commit this batch to install everything.',
-    app: 'Beta. Technical names (Classic UI, Workspaces and portals), the current scope and update set in the header, test data for forms, a command palette and admin tools for ServiceNow administrators.',
+    app: 'Technical names (Classic UI, Workspaces and portals), the current scope and update set in the header, test data for forms, a command palette and admin tools for ServiceNow administrators.',
     loader: 'The ' + LOADER + ' Global UI Script that loads the ' + APP_NAME + ' app (' + SCOPE + ') on every page, and the ' + HELPER + ' Global Script Include for us.add. Install after the app update set.'
 };
 const appSet = (parent, state) => remoteSet({ sysId: ids.app, name: names.app, description: descriptions.app, application: APP_ID, applicationName: APP_NAME, applicationScope: SCOPE, applicationVersion: VERSION, parent, state });
@@ -243,10 +244,12 @@ const listed = fs.readdirSync(outDir).filter((file) => file !== 'README.md').sor
 const describeFile = {
     ['Instance_Administrator_Utilities_' + VERSION + '_batch.xml']: '**Everything in one file**: the app and the global loader, as one update set batch (' + (appEntries.length + loaderEntries.length) + ' updates).',
     ['Instance_Administrator_Utilities_' + VERSION + '.xml']: 'The scoped app ' + SCOPE + ' only (' + appEntries.length + ' updates).',
-    ['Instance_Administrator_Utilities_Global_loader_' + VERSION + '.xml']: 'The ' + LOADER + ' Global UI Script only.',
+    ['Instance_Administrator_Utilities_Global_loader_' + VERSION + '.xml']: 'The global records only: the ' + LOADER + ' UI Script and the ' + HELPER + ' Script Include.',
     [zip]: 'The SDK package (now-sdk pack): for now-sdk install or an application repository.',
     'retarget.html': 'Open it in a browser to put the XML files under your own scope (x_<vendor prefix>_iau) before you import them. Nothing is uploaded.'
 };
+// Two spaces between hash and name: the format shasum and sha256sum read.
+fs.writeFileSync(path.join(outDir, 'SHA256SUMS'), listed.map((file) => sha(file) + '  ' + file + '\n').join(''));
 fs.writeFileSync(path.join(outDir, 'README.md'), [
     '# Release files: ' + APP_NAME + ' ' + VERSION,
     '',
@@ -254,7 +257,9 @@ fs.writeFileSync(path.join(outDir, 'README.md'), [
     '',
     '| File | Contents | SHA-256 |',
     '|---|---|---|',
-    ...listed.map((file) => '| `' + file + '` | ' + (describeFile[file] || '') + ' | `' + sha(file).slice(0, 16) + '…` |'),
+    ...listed.map((file) => '| `' + file + '` | ' + (describeFile[file] || '') + ' | `' + sha(file) + '` |'),
+    '',
+    'Check the downloaded files, in their folder: `shasum -a 256 -c SHA256SUMS` (macOS, Linux) or `Get-FileHash <file>` (Windows PowerShell).',
     '',
     'Try it on a sub-production instance first.',
     ''

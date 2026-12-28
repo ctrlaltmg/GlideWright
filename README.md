@@ -16,7 +16,7 @@ A scoped application, built with the [ServiceNow SDK](https://github.com/service
 | **Scope** | `x_<your vendor prefix>_iau`: the installer takes the prefix of the instance |
 | **Tested on** | ServiceNow Brazil on a personal developer instance: Next Experience, Classic UI, Service Operations Workspace, Service Portal and Employee Center ([TESTING.md](TESTING.md)) |
 | **Install** | `npm run setup`, or one update set batch: [INSTALL.md](INSTALL.md) |
-| **Tests** | 42 ATF tests covering every feature, plus offline tests of the build and the installer |
+| **Tests** | 44 ATF tests covering every feature, plus offline tests of the build and the installer |
 
 ## Quick start
 
@@ -40,7 +40,7 @@ Then open any page in the instance and press `Option/Alt + K` (or `Ctrl + /`). `
 - **Technical names** on Classic UI forms and lists, Workspace forms and lists, and portal forms and catalog items, added while the page loads so nothing shifts.
 - **Scope and update set in the header**, one click to switch, with an amber dot on a Default update set.
 - **Diagnostics**: `log.scan` groups the errors in the logs by criticality with their likely cause and fix, `lint` and `lint.app` check scripts for common ServiceNow mistakes (on a script form, in the editor before saving), `field.who` lists everything that sets, controls or reads a field, and the Best practices tab checks the instance against ServiceNow's recommendations. Every finding links to ServiceNow's docs.
-- **Releases**: committed update sets grouped into one parent batch, checked, approved by somebody else, and compared in production with what was approved.
+- **Releases**: committed update sets grouped into one parent batch, checked, approved by somebody else, and compared in production with the fingerprint they carry.
 - **For regulated environments**: one property turns the strict rules on (no script runner, impersonation or form overrides; separation of duties, an approved change and reasons for releases), and every action is recorded in ServiceNow's own log. It is not a certification: see [Releases and regulated environments](#releases-and-regulated-environments).
 - **Admin tools**: sys_id lookup, code search, fill a form with test data, add to update set, compare versions, impersonation and a logged script runner.
 - **Your own settings**: every option is a personal preference, set in the palette's settings; copy them to another instance in one paste.
@@ -119,13 +119,13 @@ The **Releases** page (`releases`, also in the menu) is for the instance product
 
 1. A release manager creates a release; the app makes its parent update set.
 2. Developers add their committed update sets from a list.
-3. The release check looks for collisions, missing records, deletions and possible secrets. Submitting fixes the contents with a SHA-256 fingerprint.
+3. The release check looks for collisions, missing records, deletions and possible secrets. Submitting fixes the contents with a SHA-256 fingerprint. Nobody can submit or approve while impersonating somebody.
 4. A release approver, who did not work on it, approves. The parent update set is complete.
-5. In production you retrieve, preview and commit that one batch with ServiceNow's own buttons. With the app installed there, the Production tab says whether it is identical to what was approved.
+5. In production you retrieve, preview and commit that one batch with ServiceNow's own buttons. With the app installed there, the Production tab says whether its contents still match the fingerprint it carries; compare that fingerprint with the release on the source instance.
 
 Set `x_<prefix>_iau.policy.regulated` to `true` for highly regulated environments: the script runner, impersonation, test data and the form overrides are off, and releases always need separation of duties, an approved change request and reasons. The app has no certification: [SECURITY.md](SECURITY.md) says what it covers, control by control, and what it does not.
 
-**Where it is kept.** A release *is* its parent update set: the state, the people and the fingerprint are in its description, so the approval lasts as long as the update set. Every action is also an entry in ServiceNow's application log, with the app as its source; ServiceNow lets nobody edit or delete a log entry, admins included. The log is rotated after some weeks, so send it to your own archive if you must keep it.
+**Where it is kept.** A release *is* its parent update set: the state, the people and the fingerprint are in its description, so the approval lasts as long as the update set. Approving also needs the log entry of the submission; when ServiceNow has already removed it, submit the release again. Every action is also an entry in ServiceNow's application log, with the app as its source; ServiceNow lets nobody edit or delete a log entry, admins included. The log is rotated after some weeks, so send it to your own archive if you must keep it.
 
 ### Keyboard
 
@@ -198,7 +198,7 @@ npm run setup
 
 ### Without the SDK
 
-Download the files from the [latest release](https://github.com/ctrlaltmg/GlideWright/releases/latest). Open `retarget.html` in a browser and enter your vendor prefix: it re-targets the update set files to `x_<prefix>_iau` without uploading anything. Import the batch file it gives you on the instance (**System Update Sets > Retrieved Update Sets > Import Update Set from XML**), then **Preview Update Set Batch** and **Commit Update Set Batch**. The files as they are install as `x_<prefix>_iau`, the scope the app was built with.
+Download the files from the [latest release](https://github.com/ctrlaltmg/GlideWright/releases/latest). Open `retarget.html` in a browser and enter your vendor prefix: it re-targets the update set files to `x_<prefix>_iau` without uploading anything. Import the batch file it gives you on the instance (**System Update Sets > Retrieved Update Sets > Import Update Set from XML**), then **Preview Update Set Batch** and **Commit Update Set Batch**. Imported as they are, without `retarget.html`, the files install under the neutral build scope `x_iau_app`, which is not your company's prefix.
 
 Step-by-step instructions, upgrades, removal and troubleshooting: [INSTALL.md](INSTALL.md).
 
@@ -261,7 +261,7 @@ The source uses a neutral build scope, `x_iau_app`, that no instance installs as
 | `src/global/iau_update_sets.js` | The update set helper (global, so not part of the app) | Global Script Include `x_<prefix>_iau_UpdateSets` |
 | `src/server/IAUService.js` | Server logic, also called by the docs page and the ATF suite | Script Include `x_<prefix>_iau.IAUService` |
 | `src/server/modules/rest.js` | The REST handlers, as SDK server modules: `/config`, `/version`, `/sysid/{sys_id}`, `/access`, `/script_runs`, `/update_set_records`, `/releases`, `/release_candidates`, `/release_incoming`, `/update_sets`, `/audit` | Scripted REST API `/api/x_<prefix>_iau/iau`, protected by a REST ACL |
-| `src/server/IAUReleases.js`, `src/server/IAUGovernance.js` | Releases and the update set manager; the policy and the audit trail | Script Includes |
+| `src/server/IAUReleases.js`, `src/server/IAUGovernance.js`, `src/server/IAUSession.js` | Releases and the update set manager; the policy and the audit trail; whether the session impersonates | Script Includes |
 | `src/client/iau_releases.js` | The Releases page | UI Script `x_<prefix>_iau.iau_releases` |
 | `atf/tests.js`, `atf/release-tests.js` | The ATF tests, written here | ATF suite *Instance Administrator Utilities* |
 | `docs/` | Documentation sources and the built `index.html` | UI Page `x_<prefix>_iau_docs.do` |
@@ -311,7 +311,7 @@ Changing the code: [CONTRIBUTING.md](CONTRIBUTING.md). Every pull request runs t
 
 ## Tests
 
-The ATF suite *Instance Administrator Utilities* has 42 tests: server tests for the REST API and the Script Include, and browser tests that drive the palette with the keyboard on real forms, lists, a Service Portal catalog item and the documentation page. `npm run setup` runs it after installing; to run it by hand see [INSTALL.md](INSTALL.md#run-the-atf-suite). `npm test` runs the offline tests of the tooling.
+The ATF suite *Instance Administrator Utilities* has 44 tests: server tests for the REST API and the Script Include, and browser tests that drive the palette with the keyboard on real forms, lists, a Service Portal catalog item and the documentation page. `npm run setup` runs it after installing; to run it by hand see [INSTALL.md](INSTALL.md#run-the-atf-suite). `npm test` runs the offline tests of the tooling.
 
 ## Changelog and roadmap
 
@@ -325,7 +325,7 @@ See [CHANGELOG.md](CHANGELOG.md). Planned next: translations, technical paths in
 - In Workspaces, technical names cover form fields, choices and list columns, not the record header or custom components.
 - Releases: retrieving a release on another instance could not be tested (only one instance was available), so check the first one with care. A release holds at most 75 update sets (a batch of its own counts as one). Releases and audit entries are not separated by domain.
 - Messages, commands and documentation are in English only.
-- `list.copy` copies the rows shown (or selected), not every record of the filter.
+- `list.copy` copies the rows shown (or selected); `list.copy all` copies the records of the whole filter, at most 5,000.
 - More in the documentation page (*Known limitations*).
 
 ## Privacy

@@ -32,8 +32,16 @@ jobs:
           node-version: 24
           cache: npm
 
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+
       - name: Install
-        run: npm ci
+        # No package needs its install script to build or test the app.
+        run: npm ci --ignore-scripts
+
+      - name: Known vulnerabilities in what the app ships
+        run: npm audit --omit=dev
 
       - name: Release files (build, docs, tests definition, SDK build and pack)
         run: npm run release
@@ -49,7 +57,10 @@ jobs:
 
       - name: The release is up to date in git
         # npm run release regenerates the docs and the Fluent tests; they are committed.
-        run: git diff --exit-code -- src docs atf
+        # status, not diff: a generated file that was never added counts too.
+        run: |
+          git diff -- src docs atf
+          test -z "$(git status --porcelain -- src docs atf)"
 
       - name: Keep the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -57,3 +68,23 @@ jobs:
           name: release-files
           path: release/
           retention-days: 14
+
+  # The oldest Node.js that package.json allows, next to the main job.
+  oldest-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Offline tests
+        run: npm test

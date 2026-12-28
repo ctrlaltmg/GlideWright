@@ -112,6 +112,21 @@ async function settings(paths) {
     return [...out.values()].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || a.prop.localeCompare(b.prop));
 }
 
+/**
+ * The new source with the new settings, or an error. A page layout that changed gives few or no
+ * settings instead of an error, and writing those would quietly empty the security check.
+ */
+function replaceSettings(source, list) {
+    const start = source.indexOf(BEGIN);
+    const end = source.indexOf(END);
+    if (start < 0 || end < start) throw new Error('Markers not found in ' + TARGET);
+    const current = source.slice(start, end).split('\n').filter((line) => /^\s*\["/.test(line)).length;
+    if (!list.length || list.length < current / 2) throw new Error('Only ' + list.length + ' security settings were read; there are ' + current + ' now. The pages of ' + REPO + ' (' + BRANCH + ') may have changed. Nothing was written.');
+    const next = source.slice(0, start) + render(list) + source.slice(end + END.length);
+    if (next.includes('$' + '{')) throw new Error('A docs title contains a dollar-brace sequence.');
+    return next;
+}
+
 function render(list) {
     const lines = list.map((s) => '        ' + JSON.stringify([s.prop, s.rec, s.fallback, s.level, s.page, s.title]) + ',');
     if (lines.length) lines[lines.length - 1] = lines[lines.length - 1].replace(/,$/, '');
@@ -179,12 +194,8 @@ async function main() {
     const checkOnly = process.argv.includes('--check');
     let source = fs.readFileSync(TARGET, 'utf8');
     if (!checkOnly) {
-        const start = source.indexOf(BEGIN);
-        const end = source.indexOf(END);
-        if (start < 0 || end < 0) throw new Error('Markers not found in ' + TARGET);
         const list = await settings(await hardeningFiles());
-        source = source.slice(0, start) + render(list) + source.slice(end + END.length);
-        if (source.indexOf('$' + '{') > -1) throw new Error('A docs title contains a dollar-brace sequence.');
+        source = replaceSettings(source, list);
         fs.writeFileSync(TARGET, source);
         console.log('Security settings: ' + list.length + ' from ' + REPO + ' (' + BRANCH + ').');
     }
@@ -202,4 +213,5 @@ async function main() {
     console.log('Docs links: all ' + pages.length + ' found (' + (pages.length - siteOnly.length) + ' in the repository). JavaScript references: all ' + outside.length + ' found.');
 }
 
-main().catch((error) => { console.error(error.message); process.exit(1); });
+if (require.main === module) main().catch((error) => { console.error(error.message); process.exit(1); });
+module.exports = { replaceSettings };

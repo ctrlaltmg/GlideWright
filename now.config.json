@@ -6,6 +6,9 @@
     "serverModulesDir": "src/server/modules",
     "jsLevel": "es_latest",
     "applicationRuntimePolicy": "none",
+    "accessControls": {
+        "runtimeAccessTracking": "none"
+    },
     "licensing": {
         "licensable": true,
         "enforceLicense": "none",

@@ -67,7 +67,7 @@ What it does, step by step (it asks before every change):
 6. **Install** the app with `now-sdk install`.
 7. **Global loader:** creates or updates it in the global scope.
 8. **Portals** (optional): adds the loader to every portal theme, as **Load in portals** in the Setup check does.
-9. **Checks after the install:** the app and its version, the UI Scripts, the loader, the REST API and the 23 tests of the suite.
+9. **Checks after the install:** the app and its version, the UI Scripts, the loader, the REST API and the tests of the suite.
 10. **ATF suite:** opens a Client Test Runner in your browser and runs the suite with the CI/CD REST API. See [Run the ATF suite](#run-the-atf-suite) for what it needs.
 
 Options:
@@ -169,7 +169,7 @@ The suite proves every feature on the new instance. Only run it on sub-productio
 1. Set the system property `sn_atf.runner.enabled` to `true` (it is `false` by default so tests never run on production).
 2. In a second browser tab, open `/atf_test_runner.do?sysparm_nostack=true` and leave it open.
 3. Open **Instance Administrator Utilities > ATF Tests**, open the suite **Instance Administrator Utilities**, click **Run Test Suite** and choose the open runner.
-4. Wait about 20 minutes. All 42 tests should pass. *IAU 20* also opens a Service Catalog item in `/sp` (it loads the palette there itself, so **Load in portals** is not needed).
+4. Wait about 20 minutes. All 44 tests should pass. *IAU 20* also opens a Service Catalog item in `/sp` (it loads the palette there itself, so **Load in portals** is not needed).
 
 The suite creates its own test incident and a user without roles (test 16 lets ATF impersonate it to check that access is denied); ATF rolls both back. No test actually switches your update set, impersonates from the palette, flushes the cache or runs a script. The browser tests need the ATF step **Run UI Test Script**, available on current releases.
 

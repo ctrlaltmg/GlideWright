@@ -58,6 +58,13 @@ repository stays the source of truth. For a record without a file of its own (a 
 - Keep the docs, the changelog and the tests in step with a change: `npm run release` regenerates
   the docs and the Fluent tests, and CI fails if they were not committed.
 
+## Dependencies
+
+The app ships no dependency except the parser in `src/client/iau_acorn.js`; the rest are build tools.
+`eslint`, `@eslint/js` and `globals` stay at the versions that `@servicenow/sdk` names as peers. The
+`overrides` in `package.json` give the SDK patched versions of packages it pins to vulnerable ones:
+after an SDK update, remove each override that is no longer needed (`npm audit` shows it).
+
 ## Before a pull request
 
 ```bash

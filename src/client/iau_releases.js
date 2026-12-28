@@ -5,7 +5,7 @@
  * "us.manage", "us.check" and "audit.log":
  *   Releases      release batches kept in the test instance: contents, check, approval
  *   Update sets   open update sets across applications: create, rename, complete, move changes
- *   Production    batches retrieved here, compared with the fingerprint that was approved
+ *   Production    batches retrieved here, compared with the fingerprint each one carries
  *   Audit log     what was done with the app, for auditors
  *
  * The server (IAUReleases, IAUGovernance) decides everything; this page only shows it. The look
@@ -80,41 +80,104 @@
     }
 
     function sortFindings(findings) {
-        return findings.slice().sort(function(a, b) { return LEVELS[a.level].order - LEVELS[b.level].order; });
+        return findings.slice().sort(function(a, b) { return levelOf(a).order - levelOf(b).order; });
     }
 
-    /** What a retrieved batch means for the person about to commit it. */
+    /** A level this version of the page does not know is shown for review. */
+    function levelOf(finding) { return LEVELS[finding.level] || LEVELS.info; }
+
+    /** A move takes this many changes at most (the server ignores the rest). */
+    var MAX_MOVED = 100;
+    /**
+     * What a move did: how many of the chosen changes ({ sysId, name }) moved, and which did not.
+     * A change the server gives no reason for was not found by it, or not open to the user.
+     */
+    function moveText(chosen, result) {
+        var left = chosen.slice(0, MAX_MOVED).filter(function(u) { return result.movedIds.indexOf(u.sysId) < 0; });
+        var named = left.slice(0, 10).map(function(u) {
+            var skipped = result.skipped.filter(function(s) { return s.name === u.name; })[0];
+            return u.name + ' (' + (skipped ? skipped.reason : 'not found, or you may not change it') + ')';
+        });
+        return result.movedIds.length + ' of ' + plural(chosen.length, 'chosen change') + ' moved.'
+            + (left.length ? ' Not moved: ' + named.join(', ') + (left.length > named.length ? ' and ' + (left.length - named.length) + ' more' : '') + '.' : '')
+            + (chosen.length > MAX_MOVED ? ' Only the first ' + MAX_MOVED + ' were sent; repeat for the rest.' : '');
+    }
+
+    /**
+     * What a retrieved batch means for the person about to commit it. The fingerprint is in the
+     * batch itself, so a match shows that the contents are complete, not who approved them.
+     */
     function incomingVerdict(batch) {
-        if (batch.problem) return { level: 'error', text: 'Cannot be checked: ' + batch.problem };
-        if (batch.matches) return { level: 'ok', text: 'Identical to what was approved. ' + (batch.state === 'committed' ? 'It is committed.' : 'Preview and commit the batch as one.') };
+        if (batch.problem) return { level: 'error', label: 'Not checked', text: 'Cannot be checked: ' + batch.problem };
+        if (batch.matches) {
+            return {
+                level: 'ok', label: 'Matches',
+                text: 'The contents match the fingerprint in the batch. ' + (batch.state === 'committed' ? 'It is committed.' : 'Compare the number, the approver and the fingerprint with the release on the source instance, then preview and commit the batch as one.')
+            };
+        }
         var counts = batch.sets !== batch.expectedSets || batch.updates !== batch.expectedUpdates;
         return {
-            level: 'error',
-            text: 'Not what was approved' + (counts ? ': ' + plural(batch.updates, 'change') + ' in ' + plural(batch.sets, 'update set') + ', approved were ' + batch.expectedUpdates + ' in ' + batch.expectedSets : ': a change has different contents')
+            level: 'error', label: 'Differs',
+            text: 'The contents do not match the fingerprint in the batch' + (counts ? ': ' + plural(batch.updates, 'change') + ' in ' + plural(batch.sets, 'update set') + ', submitted were ' + batch.expectedUpdates + ' in ' + batch.expectedSets : ': a change has different contents')
                 + '. Do not commit it. Delete the retrieved batch and retrieve it again; if it still differs, tell the release manager.'
         };
     }
 
-    /** The scripts in an update's XML: [{ kind, field, code }]. The parser is given, so node can test this. */
+    /**
+     * The scripts in an update's XML, or null when it cannot be read, with what the code check needs to know about them (when a
+     * business rule runs, the type of a client script). The parser is given, so node can test this.
+     */
     function scriptsOfPayload(payload, parse) {
-        var doc = parse(payload);
-        var record = doc && doc.querySelector('record_update > *');
-        var definition = record && diagnostics.SCRIPT_TABLES[record.nodeName];
+        var doc = String(payload || '').trim() ? parse(payload) : null;
+        // A browser reports broken XML inside the document, next to what it could still read.
+        if (!doc || !doc.documentElement || doc.querySelector('parsererror')) return null;
+        var record = doc.querySelector('record_update > *');
+        var table = record ? diagnostics.scriptTableOf(record.nodeName) : '';
+        var definition = diagnostics.SCRIPT_TABLES[table];
         if (!definition || record.getAttribute('action') === 'DELETE') return [];
+        var valueOf = function(field) {
+            var node = Array.prototype.find.call(record.children, function(c) { return c.nodeName === field; });
+            return node ? node.textContent : '';
+        };
         return definition.fields.map(function(f) {
-            var node = Array.prototype.find.call(record.children, function(c) { return c.nodeName === f.field; });
-            return { table: record.nodeName, kind: f.kind, field: f.field, code: node ? node.textContent : '' };
+            return { table: table, kind: diagnostics.scriptKind(table, f, valueOf('client')), field: f.field, code: valueOf(f.field), when: valueOf('when'), type: valueOf('type') };
         }).filter(function(s) { return s.code.trim(); });
     }
 
     /* ---------- Server ---------- */
 
-    function get(path) { return ui.getJson(API + path).then(function(r) { return r.result; }); }
-    function post(path, body) { return ui.sendJson('POST', API + path, body || {}); }
+    /**
+     * Settles only while the view that asked is still shown. What waits for an answer in a view
+     * that was left just stops: it draws nothing and says nothing over the new view.
+     */
+    function whileShown(promise) {
+        var view = page.view;
+        return new Promise(function(resolve, reject) {
+            promise.then(function(value) { if (view === page.view) resolve(value); }, function(error) { if (view === page.view) reject(error); });
+        });
+    }
+
+    /** shape: what the page needs of the answer, see checkAnswer in the Diagnostics script. */
+    function get(path, shape) { return whileShown(ui.getJson(API + path).then(function(r) { return ui.checkAnswer(r.result, shape); })); }
+    var CHECK = { counts: { error: 'number', warning: 'number', info: 'number' }, updates: 'number', sets: 'number', findings: [{ title: 'string', records: [] }] };
+    var RELEASE = { sysId: 'string', number: 'string', name: 'string', state: 'string', createdBy: 'string', createdOn: 'string', 'editedBy?': [], items: [{ updateSet: 'string' }], may: { remove: [] }, 'check?': CHECK };
+    var UPDATE_SETS = { sets: [{ sysId: 'string', name: 'string' }] };
+    var BATCH = { sysId: 'string', name: 'string', stateLabel: 'string', retrievedOn: 'string' };
+
+    /** RELEASE with more fields. */
+    function releaseWith(more) {
+        var shape = {};
+        [RELEASE, more].forEach(function(part) { Object.keys(part).forEach(function(k) { shape[k] = part[k]; }); });
+        return shape;
+    }
+
+    /** Not tied to the view: a change that was made or refused is told wherever the reader is. */
+    function post(path, body, shape) { return ui.sendJson('POST', API + path, body || {}).then(function(result) { return ui.checkAnswer(result, shape); }); }
 
     /* ---------- Page ---------- */
 
-    var page = { config: null, panel: null, live: null, show: null };
+    /** view: the container of what is shown now, a new one each time. */
+    var page = { config: null, panel: null, view: null, live: null, show: null };
 
     function say(text, isError) {
         if (!page.live) return;
@@ -131,6 +194,20 @@
         }).then(function(result) {
             if (button && button.isConnected) button.disabled = false;
             return result;
+        });
+    }
+
+    /** Reads something and draws it in place of "Loading...", which also goes when reading fails. */
+    function loadInto(output, path, shape, draw) {
+        output.appendChild(h('div', { class: 'iau-d-empty' }, 'Loading...'));
+        return run(null, '', function() {
+            return get(path, shape).then(function(result) {
+                output.textContent = '';
+                draw(result);
+            }, function(error) {
+                output.textContent = '';
+                throw error;
+            });
         });
     }
 
@@ -194,24 +271,21 @@
         if (SYS_ID.test(id || '')) { openRelease(panel, id); return; }
         var roles = page.config.roles;
         var form = h('div', {});
-        var output = h('div', {}, h('div', { class: 'iau-d-empty' }, 'Loading...'));
+        var output = h('div', {});
         panel.appendChild(h('div', { class: 'iau-d-bar' },
             roles.releaseManager ? button('New release', function() { releaseForm(form, null); }, { primary: true, id: 'new' }) : h('span', { class: 'iau-d-meta' }, 'A release manager creates releases (role x_iau_app.release_manager).')));
         panel.appendChild(form);
         panel.appendChild(output);
-        run(null, '', function() {
-            return get('/releases').then(function(result) {
-                output.textContent = '';
-                if (!result.releases.length) {
-                    output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-r': 'empty' }, 'No releases yet. A release is a parent update set: add the update sets you committed here, have it approved, then retrieve and commit it in production as one.'));
-                    return;
-                }
-                output.appendChild(table(['Release', 'State', 'Update sets', 'Planned for', 'Change', 'Created by'], result.releases.map(function(r) {
-                    return h('tr', { 'data-iau-r-release': r.sysId },
-                        h('td', {}, linkButton(r.number + ' ' + r.name, function() { go('releases', { id: r.sysId }); })),
-                        h('td', {}, statePill(r.state)), h('td', {}, String(r.sets)), h('td', {}, r.targetDate), h('td', {}, r.change), h('td', {}, r.createdBy));
-                })));
-            });
+        loadInto(output, '/releases', { releases: [{ sysId: 'string', number: 'string', name: 'string', state: 'string' }] }, function(result) {
+            if (!result.releases.length) {
+                output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-r': 'empty' }, 'No releases yet. A release is a parent update set: add the update sets you committed here, have it approved, then retrieve and commit it in production as one.'));
+                return;
+            }
+            output.appendChild(table(['Release', 'State', 'Update sets', 'Planned for', 'Change', 'Created by'], result.releases.map(function(r) {
+                return h('tr', { 'data-iau-r-release': r.sysId },
+                    h('td', {}, linkButton(r.number + ' ' + r.name, function() { go('releases', { id: r.sysId }); })),
+                    h('td', {}, statePill(r.state)), h('td', {}, String(r.sets)), h('td', {}, r.targetDate), h('td', {}, r.change), h('td', {}, r.createdBy));
+            })));
         });
     }
 
@@ -224,12 +298,12 @@
         var save = button(release ? 'Save' : 'Create release', function() {
             run(save, 'Saving...', function() {
                 var body = { name: name.value, targetDate: date.value, change: change.value, description: text.value };
-                return post(release ? '/releases/' + release.sysId + '/update' : '/releases', body).then(function(saved) {
+                return post(release ? '/releases/' + release.sysId + '/update' : '/releases', body, RELEASE).then(function(saved) {
                     area.textContent = '';
                     say(release ? 'Saved.' : saved.number + ' was created, with its parent update set.');
                     if (done) {
                         done(saved);
-                    } else {
+                    } else if (area.isConnected) {
                         go('releases', { id: saved.sysId }, true);
                     }
                 });
@@ -243,12 +317,10 @@
     }
 
     function openRelease(panel, id) {
-        var output = h('div', {}, h('div', { class: 'iau-d-empty' }, 'Loading...'));
+        var output = h('div', {});
         panel.appendChild(h('div', { class: 'iau-d-bar' }, linkButton('‹ All releases', function() { go('releases'); }, 'back')));
         panel.appendChild(output);
-        run(null, '', function() { return get('/releases/' + id).then(function(r) { drawRelease(output, r); }); }).then(function() {
-            if (output.textContent === 'Loading...') output.textContent = '';
-        });
+        loadInto(output, '/releases/' + id, RELEASE, function(r) { drawRelease(output, r); });
     }
 
     function drawRelease(output, r) {
@@ -262,7 +334,7 @@
                     var send = {};
                     Object.keys(body || {}).forEach(function(k) { send[k] = body[k]; });
                     send.reason = reason || '';
-                    return post('/releases/' + r.sysId + '/' + action, send).then(function(next) {
+                    return post('/releases/' + r.sysId + '/' + action, send, action === 'check' ? releaseWith({ check: CHECK }) : RELEASE).then(function(next) {
                         redraw(next);
                         say(next.warning || (typeof doneText === 'function' ? doneText(next) : doneText), !!next.warning);
                     });
@@ -283,6 +355,7 @@
             ['Description', r.description], ['Planned for', r.targetDate], ['Change request', r.change],
             ['Parent update set', r.updateSet ? ui.link('Open the batch', ui.recordLink('sys_update_set', r.updateSet)) : ''],
             ['Created', r.createdBy + ', ' + r.createdOn + ' UTC'],
+            ['Edited by', (r.editedBy || []).join(', ')],
             ['Submitted', r.submittedBy ? r.submittedBy + ', ' + r.submittedOn + ' UTC' : ''],
             ['Approved', r.approvedBy ? r.approvedBy + ', ' + r.approvedOn + ' UTC' : ''],
             ['Deployed', r.deployedBy ? r.deployedBy + ', ' + r.deployedOn + ' UTC' : ''],
@@ -316,7 +389,7 @@
             output.appendChild(h('div', { class: 'iau-d-card plain', 'data-iau-r': 'next' }, h('h4', { style: 'margin-top:0;' }, 'In production'),
                 h('ol', { style: 'margin:0;padding-left:20px;' },
                     h('li', {}, 'Open the update source of this instance and select Retrieve Completed Update Sets.'),
-                    h('li', {}, 'Open this page there, Production tab: it compares the batch with what was approved.'),
+                    h('li', {}, 'Open this page there, Production tab: it compares the batch with the fingerprint in it. Check that the number, the approver and the fingerprint are the ones shown here.'),
                     h('li', {}, 'Open the batch, preview it, solve the problems it shows, and commit the batch.'),
                     h('li', {}, 'Come back here and mark the release as deployed.'))));
         }
@@ -349,7 +422,7 @@
 
     function findingCard(f) {
         return h('div', { class: 'iau-d-card ' + f.level, 'data-iau-r-finding': f.rule },
-            h('div', { class: 'iau-d-head' }, h('span', { class: 'iau-d-pill ' + f.level }, LEVELS[f.level].label), h('h3', {}, f.title), h('span', { class: 'iau-d-meta' }, String(f.count))),
+            h('div', { class: 'iau-d-head' }, h('span', { class: 'iau-d-pill ' + f.level }, levelOf(f).label), h('h3', {}, f.title), f.rule === 'not_all_compared' ? null : h('span', { class: 'iau-d-meta' }, String(f.count))), // its count is not a number of records
             h('div', {}, f.fix),
             h('ul', {}, f.records.map(function(r) { return h('li', {}, r); }), f.count > f.records.length ? h('li', { class: 'iau-d-meta' }, 'and ' + (f.count - f.records.length) + ' more') : null));
     }
@@ -361,7 +434,7 @@
         var chosen = {};
         var add = button('Add', function() {
             run(add, 'Adding...', function() {
-                return post('/releases/' + r.sysId + '/add', { updateSets: Object.keys(chosen) }).then(function(next) {
+                return post('/releases/' + r.sysId + '/add', { updateSets: Object.keys(chosen) }, releaseWith({ added: [], skipped: [{}] })).then(function(next) {
                     redraw(next);
                     say((next.added.length ? 'Added ' + next.added.join(', ') + '.' : 'Nothing was added.') + (next.skipped.length ? ' Left out: ' + next.skipped.map(function(s) { return s.name + ' (' + s.reason + ')'; }).join(' ') : ''), next.skipped.length > 0);
                 });
@@ -376,7 +449,7 @@
         var load = function() {
             var mine = ++latest;
             run(null, 'Looking for update sets...', function() {
-                return get('/release_candidates?text=' + encodeURIComponent(filter.value.trim())).then(function(result) {
+                return get('/release_candidates?text=' + encodeURIComponent(filter.value.trim()), UPDATE_SETS).then(function(result) {
                     if (mine !== latest) return; // a newer search is on its way
                     say('');
                     list.textContent = '';
@@ -406,14 +479,20 @@
         load();
     }
 
+    var MAX_CODE_CHANGES = 1000;
     /** The Diagnostics code check on every script of these update sets, with the reader's own access. */
     function checkCodeOf(trigger, output, setIds) {
         output.textContent = '';
         run(trigger, 'Reading the scripts...', function() {
-            return ui.readTable('sys_update_xml', 'update_setIN' + setIds.join(','), 'name,target_name,type,payload,application', 1000).then(function(rows) {
+            return whileShown(ui.readTable('sys_update_xml', 'update_setIN' + setIds.join(','), 'name,target_name,type,payload,application', MAX_CODE_CHANGES)).then(function(rows) {
                 var scripts = [];
+                var leftOut = 0;
+                var unread = 0;
                 rows.forEach(function(row) {
-                    scriptsOfPayload(row.payload, function(xml) { return new DOMParser().parseFromString(xml, 'text/xml'); }).forEach(function(s) {
+                    var found = scriptsOfPayload(row.payload, function(xml) { return new DOMParser().parseFromString(xml, 'text/xml'); });
+                    if (!found) { unread++; return; }
+                    found.forEach(function(s) {
+                        if (diagnostics.leftOutReason(s.table, s.code)) { leftOut++; return; }
                         s.name = (row.type ? row.type + ': ' : '') + (row.target_name || row.name);
                         s.scope = row.application || 'global';
                         scripts.push(s);
@@ -424,22 +503,27 @@
                 return scripts.reduce(function(before, s, i) {
                     return before.then(function() {
                         if (i % 10 === 0) say('Checking script ' + (i + 1) + ' of ' + scripts.length + '...');
-                        return diagnostics.checkCode(s.code, { kind: s.kind, table: s.table, scope: s.scope }).then(function(findings) {
+                        return whileShown(diagnostics.checkCode(s.code, { kind: s.kind, table: s.table, when: s.when, type: s.type, scope: s.scope, scoped: s.scope !== 'global' })).then(function(findings) {
                             var kept = findings.filter(function(f) { return f.severity !== 'info'; });
                             if (kept.length) results.push({ script: s, findings: kept });
                         });
                     });
                 }, Promise.resolve()).then(function() {
+                    var gaps = [];
+                    if (!rows.length) gaps.push('No changes could be read: reading them needs access to customer updates.');
+                    if (unread) gaps.push(unread + ' of ' + plural(rows.length, 'change') + ' could not be read.');
+                    if (rows.length >= MAX_CODE_CHANGES) gaps.push('Only the first ' + MAX_CODE_CHANGES + ' changes were read.');
                     var errors = results.reduce(function(n, r) { return n + r.findings.filter(function(f) { return f.severity === 'error'; }).length; }, 0);
                     var all = results.reduce(function(n, r) { return n + r.findings.length; }, 0);
-                    output.appendChild(h('h2', { class: 'iau-d-section' }, 'Code check: ' + (all ? countText({ error: errors, warning: all - errors }) : 'No problems found')));
+                    output.appendChild(h('h2', { class: 'iau-d-section' }, 'Code check: ' + (gaps.length ? 'not complete' + (all ? ', ' : '') : '') + (all ? countText({ error: errors, warning: all - errors }) : gaps.length ? '' : 'No problems found')));
+                    if (gaps.length) output.appendChild(h('p', { class: 'iau-d-note', 'data-iau-r': 'code-gaps' }, gaps.join(' ')));
                     results.forEach(function(r) {
                         output.appendChild(h('details', { class: 'iau-d-more', open: r.findings.some(function(f) { return f.severity === 'error'; }) }, h('summary', {}, r.script.name + ' (' + r.script.field + '): ' + r.findings.length),
                             r.findings.map(function(f) {
                                 return h('div', { class: 'iau-d-card ' + f.severity }, h('div', { class: 'iau-d-head' }, h('span', { class: 'iau-d-pill ' + f.severity }, f.severity === 'error' ? 'Error' : 'Warning'), h('h3', {}, f.title), h('span', { class: 'iau-d-meta' }, 'line ' + f.line)), h('div', {}, f.fix));
                             })));
                     });
-                    say(plural(scripts.length, 'script') + ' checked.' + (rows.length >= 1000 ? ' Only the first 1000 changes were read.' : '') + (rows.length ? '' : ' No changes could be read: reading them needs access to customer updates.'), !rows.length);
+                    say(plural(scripts.length, 'script') + ' checked.' + (leftOut ? ' Left out: ' + leftOut + ' bundled or generated.' : '') + (gaps.length ? ' Not complete: ' + gaps.join(' ') : ''), gaps.length > 0);
                 });
             });
         });
@@ -459,9 +543,12 @@
             panel.appendChild(h('div', { class: 'iau-d-empty' }, 'Managing update sets needs the admin and x_iau_app.power roles.'));
             return;
         }
+        var latest = 0;
         var load = function() {
+            var mine = ++latest;
             return run(null, 'Loading...', function() {
-                return get('/update_sets' + (everybody.checked ? '?all=true' : '')).then(function(result) {
+                return get('/update_sets' + (everybody.checked ? '?all=true' : ''), UPDATE_SETS).then(function(result) {
+                    if (mine !== latest) return; // the box changed again: that list is on its way
                     say('');
                     drawSets(output, area, result.sets, load);
                 });
@@ -474,10 +561,12 @@
         load();
     }
 
+    /** What the answers to the changes of an update set must have, where a message needs it. */
+    var CHANGED_SET = { create: { name: 'string' }, move: { movedIds: ['string'], skipped: [{}] } };
     /** Sends a change, reloads the list, then shows the message (the reload clears the line). */
     function changeSet(trigger, action, body, text, load) {
         return run(trigger, 'Saving...', function() {
-            return post('/update_sets/' + action, body).then(function(result) {
+            return post('/update_sets/' + action, body, CHANGED_SET[action] || {}).then(function(result) {
                 return load().then(function() { say(typeof text === 'function' ? text(result) : text); return result; });
             });
         });
@@ -519,17 +608,17 @@
     /** The changes of a set, to move them to another one of their application (not always the one of the set). */
     function showUpdates(area, set, sets, load) {
         run(null, 'Loading the changes...', function() {
-            return get('/update_sets?updates=' + set.sysId).then(function(result) {
+            return get('/update_sets?updates=' + set.sysId, { updates: [{ sysId: 'string' }] }).then(function(result) {
                 say('');
                 var applications = result.updates.map(function(u) { return u.application; });
                 var targets = sets.filter(function(s) { return s.sysId !== set.sysId && applications.indexOf(s.applicationId) > -1; });
                 var target = h('select', { 'aria-label': 'Move to', 'data-iau-r': 'move-to' }, targets.map(function(t) { return h('option', { value: t.sysId }, t.name + (t.applicationId === set.applicationId ? '' : ' (' + t.application + ')')); }));
                 var boxes = [];
                 var move = button('Move the selected changes', function() {
-                    var ids = boxes.filter(function(b) { return b.checked; }).map(function(b) { return b.value; });
-                    if (!ids.length) { say('Select the changes to move.', true); return; }
-                    changeSet(move, 'move', { sysId: target.value, updates: ids.slice(0, 100) }, function(r) {
-                        return plural(r.moved.length, 'change') + ' moved.' + (ids.length > 100 ? ' Only the first 100 were sent; repeat for the rest.' : '') + (r.skipped.length ? ' Left: ' + r.skipped.map(function(s) { return s.name + ' (' + s.reason + ')'; }).join(', ') : '');
+                    var chosen = result.updates.filter(function(u, i) { return boxes[i].checked; });
+                    if (!chosen.length) { say('Select the changes to move.', true); return; }
+                    changeSet(move, 'move', { sysId: target.value, updates: chosen.slice(0, MAX_MOVED).map(function(u) { return u.sysId; }) }, function(moved) {
+                        return moveText(chosen, moved);
                     }, load).then(function(r) { if (r) area.textContent = ''; });
                 }, { primary: true, id: 'move-ok' });
                 var all = h('input', { type: 'checkbox', 'aria-label': 'Select every change' });
@@ -556,7 +645,7 @@
         panel.appendChild(output);
         panel.appendChild(code);
         run(null, 'Checking the update set...', function() {
-            return get('/update_sets?check=' + id).then(function(r) {
+            return get('/update_sets?check=' + id, CHECK).then(function(r) {
                 say('');
                 output.appendChild(h('h2', { style: 'font-size:18px;margin:0;' }, ui.link(r.name, ui.recordLink('sys_update_set', r.sysId)), ' ', h('span', { class: 'iau-d-meta' }, r.state)));
                 drawCheck(output, r);
@@ -566,23 +655,54 @@
 
     /* ---------- Production ---------- */
 
+    /** The list at once, then the batches compared one after another: each one reads all its contents. */
     function renderProduction(panel) {
         var output = h('div', {});
-        panel.appendChild(h('p', { class: 'iau-d-note' }, 'On the instance that receives a release: retrieve completed update sets from the source first. Each batch is compared, change by change, with the fingerprint that was approved.'));
+        panel.appendChild(h('p', { class: 'iau-d-note' }, 'On the instance that receives a release: retrieve completed update sets from the source first. Each batch is compared, change by change, with the fingerprint in its description.'));
         panel.appendChild(output);
-        run(null, 'Comparing the retrieved batches...', function() {
-            return get('/release_incoming').then(function(result) {
+        run(null, 'Reading the retrieved batches...', function() {
+            return get('/release_incoming', { batches: [BATCH] }).then(function(result) {
                 say('');
                 if (!result.batches.length) { output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-r': 'no-batches' }, 'No approved release was retrieved here.')); return; }
-                result.batches.forEach(function(b) {
-                    var verdict = incomingVerdict(b);
-                    output.appendChild(h('div', { class: 'iau-d-card ' + (verdict.level === 'ok' ? 'plain' : 'error'), 'data-iau-r-batch': b.matches ? 'match' : 'differs' },
-                        h('div', { class: 'iau-d-head' }, h('span', { class: 'iau-d-pill ' + verdict.level }, b.matches ? 'Matches' : 'Differs'), h('h3', {}, b.name), h('span', { class: 'iau-d-meta' }, b.stateLabel + ', retrieved ' + b.retrievedOn + ' UTC' + (b.approvedBy ? ', approved by ' + b.approvedBy + ' on ' + b.approvedOn + ' UTC' : ''))),
-                        h('div', {}, verdict.text),
-                        h('div', { class: 'iau-d-links' }, ui.link('Open the batch', ui.recordLink('sys_remote_update_set', b.sysId)))));
+                if (result.proves) output.appendChild(h('p', { class: 'iau-d-note', 'data-iau-r': 'proves' }, result.proves));
+                var cards = result.batches.map(function(batch) {
+                    var card = h('div', {});
+                    // The list already names what cannot be compared.
+                    drawBatch(card, batch, batch.problem ? incomingVerdict(batch) : { level: 'reads', label: 'Comparing...', text: 'Comparing the contents with the fingerprint...', mark: 'comparing' });
+                    output.appendChild(card);
+                    return card;
                 });
+                return result.batches.reduce(function(before, batch, i) {
+                    return batch.problem ? before : before.then(function() { return compareBatch(cards[i], batch); });
+                }, Promise.resolve());
             });
         });
+    }
+
+    /** Compares one batch and shows the outcome, or why it failed, on its own card. */
+    function compareBatch(card, batch) {
+        return get('/release_incoming?batch=' + encodeURIComponent(batch.sysId), { batch: BATCH }).then(function(result) {
+            drawBatch(card, result.batch, incomingVerdict(result.batch));
+        }).catch(function(error) {
+            drawBatch(card, batch, { level: 'error', label: 'Not compared', text: 'Could not compare it: ' + error.message, mark: 'failed' });
+        });
+    }
+
+    /** @param {{ level: string, label: string, text: string, mark?: string }} verdict */
+    function drawBatch(card, b, verdict) {
+        card.textContent = '';
+        card.className = 'iau-d-card ' + (verdict.level === 'error' ? 'error' : 'plain');
+        card.setAttribute('data-iau-r-batch', verdict.mark || (b.matches ? 'match' : 'differs'));
+        [
+            h('div', { class: 'iau-d-head' }, h('span', { class: 'iau-d-pill ' + verdict.level }, verdict.label), h('h3', {}, b.name), h('span', { class: 'iau-d-meta' }, b.stateLabel + ', retrieved ' + b.retrievedOn + ' UTC')),
+            h('div', {}, verdict.text),
+            facts([
+                ['Release', b.number],
+                ['Approved', b.approvedBy ? b.approvedBy + (b.approvedOn ? ', ' + b.approvedOn + ' UTC' : '') : ''],
+                ['Fingerprint', b.expectedHash ? h('span', { class: 'iau-r-hash' }, b.expectedHash) : '']
+            ]),
+            h('div', { class: 'iau-d-links' }, ui.link('Open the batch', ui.recordLink('sys_remote_update_set', b.sysId)))
+        ].forEach(function(part) { card.appendChild(part); });
     }
 
     /* ---------- Audit log ---------- */
@@ -593,7 +713,7 @@
         var more = button('Older entries', function() { load(); }, { id: 'audit-more' });
         function load() {
             run(more, 'Loading...', function() {
-                return get('/audit?page=' + next).then(function(result) {
+                return get('/audit?page=' + next, { entries: [{ sysId: 'string', time: 'string' }] }).then(function(result) {
                     say(result.entries.length || next ? '' : 'No entries yet.');
                     next += 1;
                     result.entries.forEach(function(e) { body.appendChild(auditRow(e)); });
@@ -609,7 +729,8 @@
 
     function auditRow(e) {
         return h('tr', { 'data-iau-r-entry': e.sysId },
-            h('td', {}, ui.link(e.time, ui.recordLink('syslog_app_scope', e.sysId))), h('td', {}, e.user),
+            h('td', {}, ui.link(e.time, ui.recordLink('syslog_app_scope', e.sysId))), h('td', {}, e.user,
+                e.realUser ? h('div', { class: 'iau-d-meta', 'data-iau-r': 'real-user' }, 'impersonated by ' + e.realUser) : null),
             h('td', {}, e.action,
                 e.outcome !== 'done' ? h('span', { class: 'iau-d-pill error', style: 'margin-left:6px;' }, e.outcome) : null,
                 e.source === 'browser' ? h('div', { class: 'iau-d-meta' }, 'reported by the browser') : null),
@@ -653,7 +774,7 @@
         root.appendChild(page.panel);
 
         run(null, 'Loading...', function() {
-            return get('/config').then(function(config) {
+            return get('/config', { roles: {}, policy: {} }).then(function(config) {
                 page.config = config;
                 say('');
                 if (config.policy.regulated) root.querySelector('.iau-d-top').appendChild(h('span', { class: 'iau-d-pill defines', 'data-iau-r': 'regulated' }, 'Regulated mode'));
@@ -679,8 +800,10 @@
                     });
                     var message = page.live.textContent;
                     page.panel.textContent = '';
+                    page.view = h('div', {});
+                    page.panel.appendChild(page.view);
                     say('');
-                    wanted.render(page.panel, params);
+                    wanted.render(page.view, params);
                     if (keepMessage) say(message);
                 };
                 window.addEventListener('popstate', function() { page.show(new URLSearchParams(window.location.search)); });
@@ -689,5 +812,5 @@
         });
     }
 
-    return { startPage: startPage, countText: countText, sortFindings: sortFindings, incomingVerdict: incomingVerdict, scriptsOfPayload: scriptsOfPayload, plural: plural };
+    return { startPage: startPage, countText: countText, sortFindings: sortFindings, incomingVerdict: incomingVerdict, moveText: moveText, scriptsOfPayload: scriptsOfPayload, plural: plural };
 });

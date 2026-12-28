@@ -54,5 +54,13 @@
         "scope": "x_iau_app",
         "loader": "iau_loader",
         "suite": "Instance Administrator Utilities"
+    },
+    "overrides": {
+        "joi": "17.13.9",
+        "semver": "7.8.6",
+        "zod": "4.6.7",
+        "@servicenow/sdk-cli": {
+            "undici": "7.30.5"
+        }
     }
 }

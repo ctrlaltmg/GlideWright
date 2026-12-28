@@ -4,6 +4,46 @@
 
 - `npm run setup` runs the ATF suite again: it opens the Client Test Runner in scheduled mode, which the CI/CD API needs (every test was skipped without it), and waits long enough for the whole suite.
 
+Update the global loader together with the app (`npm run setup` does; with the XML files, import the batch file): the app needs the new update set helper.
+
+### Security
+- Releases: nobody approves a release when they last changed one of its update sets or updates, edited it, or took an update set out of it. Before, only the creator of a change counted.
+- Releases: with separation of duties on, nobody submits or approves while impersonating. Log entries name the real person.
+- Releases: approving needs the log entry of the submission with the same fingerprint, and marking as deployed the one of the approval, so an edited description is not enough.
+- Regulated mode: a release refuses uncommitted update sets at any depth, changes captured in the parent, and change requests that are not active. A mistyped policy value counts as on.
+- The server refuses the REST calls of commands that are turned off, and bodies that are not what it expects.
+- Custom and team command addresses can no longer leave the instance through control characters, a backslash or another address after the first `/`.
+- The script runner logs the whole script, in several entries when it is long, and does not run when an entry is missing or cut.
+- `npm run retarget -- --out` no longer deletes a folder it did not make, or a copy that holds a git repository. The installer starts no shell, opens only `https:` addresses, and checks aliases and scopes before it uses them.
+- Privacy mode also covers footers, errors, tooltips and shortened text.
+- Patched versions of four packages that the ServiceNow SDK uses to build. None of them is in the app.
+
+### Added
+- `list.copy all` copies every record of the list's filter, at most 5,000.
+- `field.info` in Workspaces and portals.
+- Two rules in the code check: APIs that exist only in the global scope, and code nested too deep to read.
+- The Setup check offers an update of the global loader when it is older than the app.
+- `SHA256SUMS` with the release files.
+- Two ATF tests, for users without a role and for refused requests: 44 in all.
+
+### Fixed
+- Pickers: Enter no longer acts on the rows of the previous search.
+- `unimp` works, also in another tab and without the power role, once the server confirms the impersonation.
+- Diagnostics and Releases say that the session has ended, instead of showing no errors or a technical message, and show the server's own messages.
+- Code check: quick fixes for `==`, `var` and `gs.log` are offered only where they keep what the script does; fewer false alarms, and more cases found.
+- Long log entries no longer freeze the Errors tab.
+- The Production tab compares one batch at a time.
+- The sys_id search no longer reports a record of a table without sys_ids for an id that does not exist.
+- The deep sys_id search skips views, time series tables and tables closed to other applications, stops after 10 seconds and says so. It no longer adds a cross-scope privilege for every table to the current update set.
+- `list.copy`: cells that a spreadsheet would run as a formula are made harmless. `copy.gr` writes any query as a valid string.
+- List titles get the name of their own list on pages with several lists.
+- A failed answer no longer makes the header or the loader ask again on every page.
+- Diagnostics and Releases say "not complete" when they could not read everything, instead of showing no findings.
+- An unexpected answer of the server gives a plain message.
+- `npm run uninstall` works out the scope from the installed app, and reports a failure when anything of the app is left.
+- Setup, the Setup check and uninstall leave a global script of somebody else alone when it only has the same name.
+- One message asks to reload the tab when two versions of the app run in it.
+
 ## 1.0.0
 
 The first public release of GlideWright – Instance Administrator Utilities.

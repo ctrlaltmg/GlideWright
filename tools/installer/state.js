@@ -11,10 +11,10 @@ const defaultFile = path.join(__dirname, '..', '..', '.iau', 'instances.json');
 
 function load(file = defaultFile) {
     try {
-        return JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-        return { instances: {} };
-    }
+        const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (state?.instances && typeof state.instances === 'object' && !Array.isArray(state.instances)) return state;
+    } catch { /* no file yet, or not JSON */ }
+    return { instances: {} };
 }
 
 function forInstance(instanceName, file = defaultFile) {
