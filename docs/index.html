@@ -289,7 +289,7 @@ footer.page-foot { border-top: 1px solid var(--line); padding-top: 18px; color: 
 <body>
 <header class="topbar">
   <a class="brand" href="#overview"><span class="brand-mark">/</span>GlideWright<span class="brand-sub"> – Instance Administrator Utilities</span></a>
-  <span class="ver">v1.0.0</span>
+  <span class="ver">v1.1.0</span>
   <span class="spacer"></span>
   <span class="kbd-hint">Open the palette with <kbd>Ctrl</kbd> <kbd>/</kbd> or <kbd>Option</kbd> <kbd>K</kbd></span>
 </header>
@@ -422,10 +422,10 @@ npm run setup</code></pre></div>
         <h3>Without the SDK</h3>
         <ol class="prose">
           <li>Go to <strong>System Update Sets &gt; Retrieved Update Sets</strong> and click <strong>Import Update Set from XML</strong>.</li>
-          <li>Import <code>Instance_Administrator_Utilities_1.0.0_batch.xml</code>, which holds the app and the loader.</li>
-          <li>Open the parent, <strong>Instance Administrator Utilities 1.0.0 (app + global loader)</strong>, click <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</li>
+          <li>Import <code>Instance_Administrator_Utilities_1.1.0_batch.xml</code>, which holds the app and the loader.</li>
+          <li>Open the parent, <strong>Instance Administrator Utilities 1.1.0 (app + global loader)</strong>, click <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</li>
         </ol>
-        <p>With two files instead: the app file <code>Instance_Administrator_Utilities_1.0.0.xml</code> first, then the loader file, or <strong>Install the loader</strong> in <a href="#setup">Setup check</a>.</p>
+        <p>With two files instead: the app file <code>Instance_Administrator_Utilities_1.1.0.xml</code> first, then the loader file, or <strong>Install the loader</strong> in <a href="#setup">Setup check</a>.</p>
 
         <h3>Which scope</h3>
         <p>The app always takes the vendor prefix of the instance it is installed on: <code>x_&lt;prefix&gt;_iau</code>. Every instance of a company shares the prefix, so dev, test and prod get the same app and every new version upgrades it; the SDK also refuses an app with another prefix. For the XML files, <code>retarget.html</code>, attached to each GitHub release, puts them under your prefix in the browser. A copy under another prefix stays a separate app: remove it after installing.</p>
@@ -949,8 +949,8 @@ npm run setup</code></pre></div>
       <!-- ============================ CHANGELOG ============================ -->
       <section id="changelog">
         <h2>Changelog<a class="anchor" href="#changelog" aria-label="Link to Changelog">#</a></h2>
-        <h3>Unreleased</h3>
-        <p>Update the global loader together with the app. The full list is in <a href="https://github.com/ctrlaltmg/GlideWright/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.</p>
+        <h3>1.1.0</h3>
+        <p>If you use Releases, update and look again at the releases approved with 1.0.0, which could let somebody approve a release they had a part in. Update the global loader together with the app. The full list is in <a href="https://github.com/ctrlaltmg/GlideWright/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.</p>
         <div class="change"><span class="pill p-later">Security</span><span>Stricter <a href="#releases">release approval</a>: whoever changed anything in a release cannot approve it, nobody approves while impersonating, and the log must confirm each step.</span></div>
         <div class="change"><span class="pill p-later">New</span><span><code>list.copy all</code>, <code>field.info</code> in Workspaces and portals, and an update button for the global loader.</span></div>
         <div class="change"><span class="pill p-later">Fixed</span><span>Pickers that acted on an old search, <code>unimp</code>, an ended session shown as no errors, and quick fixes that changed what a script does.</span></div>
@@ -971,7 +971,7 @@ npm run setup</code></pre></div>
         <div id="proposals"></div>
       </section>
 
-      <footer class="page-foot">GlideWright – Instance Administrator Utilities · v1.0.0 · scope x_iau_app</footer>
+      <footer class="page-foot">GlideWright – Instance Administrator Utilities · v1.1.0 · scope x_iau_app</footer>
     </div>
   </main>
 </div>

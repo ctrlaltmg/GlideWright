@@ -12,7 +12,7 @@ A scoped application, built with the [ServiceNow SDK](https://github.com/service
 
 | | |
 |---|---|
-| **Version** | 1.0.0. Try it on a sub-production instance first; see [Known limits](#known-limits) |
+| **Version** | 1.1.0. Try it on a sub-production instance first; see [Known limits](#known-limits) |
 | **Scope** | `x_<your vendor prefix>_iau`: the installer takes the prefix of the instance |
 | **Tested on** | ServiceNow Brazil on a personal developer instance: Next Experience, Classic UI, Service Operations Workspace, Service Portal and Employee Center ([TESTING.md](TESTING.md)) |
 | **Install** | `npm run setup`, or one update set batch: [INSTALL.md](INSTALL.md) |

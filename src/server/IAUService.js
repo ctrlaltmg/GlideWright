@@ -14,7 +14,7 @@
 var IAUService = Class.create();
 
 IAUService.SCOPE = 'x_iau_app';
-IAUService.VERSION = '1.0.0';
+IAUService.VERSION = '1.1.0';
 IAUService.USER_ROLE = 'x_iau_app.user';
 IAUService.POWER_ROLE = 'x_iau_app.power';
 IAUService.PROPERTY = {
@@ -341,17 +341,19 @@ IAUService.prototype = {
         const run = String(gs.generateGUID());
         const messages = this._scriptMessages(script, scope, run);
         messages.forEach(function(message) { gs.warn(message); });
-        const log = new GlideRecord(IAUGovernance.LOG_TABLE);
-        log.addQuery('sys_created_on', '>=', gs.minutesAgoStart(1));
-        log.addQuery('source', IAUService.SCOPE);
-        log.addQuery('message', 'STARTSWITH', IAUService.SCRIPT_RUN_LOG_PREFIX);
-        log.addQuery('message', 'CONTAINS', '(run ' + run + ',');
-        log.query();
         // Line ends and spaces at the end may be stored differently; everything else must be the same.
         const plain = function(text) { return String(text).replace(/\r\n?/g, '\n').replace(/\s+$/, ''); };
-        const found = new Set();
-        while (log.next()) found.add(plain(log.getValue('message')));
-        return messages.every(function(message) { return found.has(plain(message)); });
+        return new IAUGovernance().appears(function() {
+            const log = new GlideRecord(IAUGovernance.LOG_TABLE);
+            log.addQuery('sys_created_on', '>=', gs.minutesAgoStart(1));
+            log.addQuery('source', IAUService.SCOPE);
+            log.addQuery('message', 'STARTSWITH', IAUService.SCRIPT_RUN_LOG_PREFIX);
+            log.addQuery('message', 'CONTAINS', '(run ' + run + ',');
+            log.query();
+            const found = new Set();
+            while (log.next()) found.add(plain(log.getValue('message')));
+            return messages.every(function(message) { return found.has(plain(message)); });
+        });
     },
 
     /** The log messages of a script: each one, with everything around the text, fits in the log. */

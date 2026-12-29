@@ -15,12 +15,15 @@ const newId = () => crypto.randomBytes(16).toString('hex');
 
 /**
  * @param {{ tables?: object, properties?: object, user?: { id: string, name: string, roles: string[] }, helper?: boolean, unique?: object, onUpdate?: Function }} options
- *        unique: { table: ['field', ...] }; onUpdate(table, row): return false to refuse a write.
+ *        unique: { table: ['field', ...] }; onUpdate(table, row): return false to refuse a write;
+ *        lateLog: how many looks at the log miss a new entry, with the app's real waiting time.
  */
-function createInstance({ tables = {}, properties = {}, user, helper = true, unique = {}, references = {}, defaults = {}, unreadable = [], onUpdate = () => true } = {}) {
+function createInstance({ tables = {}, properties = {}, user, helper = true, unique = {}, references = {}, defaults = {}, unreadable = [], onUpdate = () => true, lateLog = 0 } = {}) {
     const db = { sys_update_set: [], sys_update_xml: [], sys_remote_update_set: [], sys_metadata: [], sys_scope: [], sys_properties: [], syslog_app_scope: [], ...tables };
     const session = { impersonatedBy: '', user: user || { id: 'a'.repeat(32), name: 'admin', roles: ['admin'] } };
     const log = [];
+    /** Log entries that are written, but not visible yet. */
+    const arriving = [];
     let clock = Date.UTC(2027, 0, 1);
     const now = () => { clock += 1000; return new Date(clock).toISOString().slice(0, 19).replace('T', ' '); };
     const LINKS = {
@@ -95,6 +98,7 @@ function createInstance({ tables = {}, properties = {}, user, helper = true, uni
         chooseWindow(from, to) { this._window = [from, to]; }
         query() {
             if (!db[this._table]) throw new Error('No table ' + this._table);
+            if (this._table === 'syslog_app_scope' && arriving.length && arriving[0].misses-- <= 0) db.syslog_app_scope.push(...arriving.splice(0).map((entry) => entry.row));
             let rows = db[this._table].filter((row) => this._where.every((any) => any.some((term) => matches(this._table, row, term))));
             for (const [field, direction] of [...this._order].reverse()) {
                 rows = [...rows].sort((a, b) => {
@@ -190,7 +194,9 @@ function createInstance({ tables = {}, properties = {}, user, helper = true, uni
     /** An entry of the application log: ServiceNow writes the source, the user and the time itself, and cuts the message at 4000 characters. */
     function logRow(level, message) {
         const row = { sys_id: newId(), message: String(message).slice(0, 4000), source: 'x_iau_app', level, sequence: String(db.syslog_app_scope.length).padStart(8, '0'), sys_created_on: now(), sys_created_by: session.user.name };
-        if (onUpdate('syslog_app_scope', row, 'insert') !== false) db.syslog_app_scope.push(row);
+        if (onUpdate('syslog_app_scope', row, 'insert') === false) return;
+        if (lateLog) arriving.push({ row, misses: lateLog });
+        else db.syslog_app_scope.push(row);
     }
 
     const sandbox = {
@@ -231,6 +237,8 @@ function createInstance({ tables = {}, properties = {}, user, helper = true, uni
     load('src/server/IAUSession.js');
     sandbox.x_iau_app = { IAUSession: vm.runInContext('IAUSession', sandbox) };
     load('src/server/IAUGovernance.js');
+    // Tests of a log that stays empty need not wait as long as the app does.
+    if (!lateLog) vm.runInContext('IAUGovernance.READ_BACK_MS = 20', sandbox);
     load('src/server/IAUReleases.js');
     load('src/server/IAUService.js');
     // Results come from another realm: copy them, so deepEqual compares plain values.

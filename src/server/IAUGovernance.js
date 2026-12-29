@@ -38,6 +38,8 @@ IAUGovernance.CLIENT_EVENTS = ['impersonate.start', 'impersonate.end', 'list.cop
 IAUGovernance.LIMITS = { message: 3900, label: 200, page: 100, reason: 10, trail: 1000 };
 /** Ends a text that did not fit in the log. */
 IAUGovernance.CUT = '... (cut)';
+/** How long a new entry may take to appear in the log before a step is refused. */
+IAUGovernance.READ_BACK_MS = 2000;
 /** The steps that decide who had a part in a release and what was approved. */
 IAUGovernance.RELEASE_STEPS = ['release.create', 'release.update', 'release.add_set', 'release.remove_set', 'release.submit', 'release.approve', 'release.reopen'];
 
@@ -113,13 +115,33 @@ IAUGovernance.prototype = {
             row.details = this._details(details);
         }
         gs.info(this._message(row));
-        const written = this._log();
-        written.addQuery('sys_created_on', '>=', gs.minutesAgoStart(1));
-        written.addQuery('message', 'CONTAINS', row.entry);
-        written.setLimit(1);
-        written.query();
-        if (written.hasNext()) return true;
+        const self = this;
+        const written = this.appears(function() {
+            const log = self._log();
+            log.addQuery('sys_created_on', '>=', gs.minutesAgoStart(1));
+            log.addQuery('message', 'CONTAINS', row.entry);
+            log.setLimit(1);
+            log.query();
+            return log.hasNext();
+        });
+        if (written) return true;
         gs.error('[Instance Admin Utilities] The audit entry for ' + row.action + ' could not be written.');
+        return false;
+    },
+
+    /**
+     * Looks again until the log shows what was written: rarely, a new entry is not there at the
+     * first look. Scoped scripts cannot sleep, so the queries themselves are the wait. After one wait
+     * in vain the log is silent: later entries get one look, or undoing many changes takes minutes.
+     * @param {function(): boolean} look
+     * @returns {boolean} false when it did not appear in time.
+     */
+    appears: function(look) {
+        const end = Date.now() + (this._silent ? 0 : IAUGovernance.READ_BACK_MS);
+        do {
+            if (look()) return true;
+        } while (Date.now() < end);
+        this._silent = true;
         return false;
     },
 

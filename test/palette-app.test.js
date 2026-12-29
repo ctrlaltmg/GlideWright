@@ -184,7 +184,7 @@ function defaultAnswer(url) {
     if (url.includes('/concoursepicker/current')) return { currentApplication: { sysId: 'global', name: 'Global', scopeName: 'global' }, currentUpdateSet: { sysId: ID('5'), name: 'Mine' } };
     return [];
 }
-const CONFIG_ANSWER = { version: '1.0.0', sharedCommands: [], hasPowerRole: true, scriptRunnerEnabled: true, policy: { regulated: false, disabledCommands: [] }, roles: {} };
+const CONFIG_ANSWER = { version: require('../package.json').version, sharedCommands: [], hasPowerRole: true, scriptRunnerEnabled: true, policy: { regulated: false, disabledCommands: [] }, roles: {} };
 const SETS = { updateSet: [{ sysId: ID('1'), name: 'Alpha' }, { sysId: ID('2'), name: 'Zulu fix' }], current: { sysId: ID('1') } };
 
 /* ---------- Rows of the text before (F01, F05, F12, F25) ---------- */
@@ -895,7 +895,7 @@ test('the report names no record and says which versions run', async () => {
     const text = app.inside('problemReportText(getPageContext())');
     assert.doesNotMatch(text, new RegExp(ID('9') + '|active%3D'));
     assert.match(text, /\/now\/sow\/record\/incident\/<sys_id>\/params\/\.\.\./);
-    assert.match(text, /App: 1\.0\.0 in the browser, 1\.0\.0 on the server/);
+    assert.ok(text.includes('App: ' + CONFIG_ANSWER.version + ' in the browser, ' + CONFIG_ANSWER.version + ' on the server'));
 });
 
 test('the instance label comes and goes without touching a title in brackets', async () => {
@@ -920,7 +920,8 @@ test('the instance label comes and goes without touching a title in brackets', a
 test('a tab that still runs another version is told once', async () => {
     const top = { location: { origin: 'https://x.example', pathname: '/now/nav/ui/classic' }, InstanceAdminUtilities: { version: '0.9.0' } };
     const first = await startApp({ globals: { top } });
-    assert.match(first.toast(), /uses 0\.9\.0 and 1\.0\.0\. .*reload the browser tab/);
+    assert.ok(first.toast().includes('uses 0.9.0 and ' + CONFIG_ANSWER.version + '. '));
+    assert.match(first.toast(), /reload the browser tab/);
     assert.deepEqual(first.went, []);
     assert.equal((await startApp({ globals: { top } })).toast(), '');
 });
