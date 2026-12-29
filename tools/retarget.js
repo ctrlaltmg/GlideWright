@@ -11,24 +11,22 @@
  *
  * Usage:
  *   npm run retarget -- x_acme_iau                 copy in .iau/builds/x_acme_iau, then build it
- *   npm run retarget -- x_acme_iau --out ../acme   copy somewhere else
+ *   npm run retarget -- x_acme_iau --out ../acme   copy somewhere else: a new or empty folder, or an earlier copy
  *   npm run retarget -- x_acme_iau --no-build      copy only
  *   npm run retarget -- x_acme_iau --release       copy, build and write its release/ files
  */
 'use strict';
 const path = require('path');
+const { parseArgs } = require('util');
 const { execFileSync } = require('child_process');
 const { retargetProject, DEFAULT_SCOPE } = require('./lib/project');
 
-const args = process.argv.slice(2);
-const scope = args.find((arg) => !arg.startsWith('--'));
-const option = (name) => { const at = args.indexOf(name); return at > -1 ? args[at + 1] : undefined; };
-if (!scope) fail('Give the new scope, for example: npm run retarget -- x_acme_iau');
-if (scope === DEFAULT_SCOPE) fail('That is already the scope of this project.');
-
+let options;
+let scope;
 let result;
 try {
-    result = retargetProject(scope, option('--out') ? { outDir: option('--out') } : {});
+    ({ options, scope } = readArgs(process.argv.slice(2)));
+    result = retargetProject(scope, options.out ? { outDir: options.out } : {});
 } catch (error) {
     fail(error.message);
 }
@@ -41,10 +39,24 @@ console.log([
     '  Global loader: ' + result.loader
 ].join('\n'));
 
-if (!args.includes('--no-build')) {
+if (!options['no-build']) {
     execFileSync(process.execPath, [path.join(result.dir, 'tools/build.js')], { cwd: result.dir, stdio: 'inherit' });
-    if (args.includes('--release')) execFileSync(process.execPath, [path.join(result.dir, 'tools/release.js')], { cwd: result.dir, stdio: 'inherit' });
-    console.log('\nBuilt in ' + result.dir + (args.includes('--release') ? '. Release files: ' + path.join(result.dir, 'release') : '. Install it with: npm run setup -- --scope ' + scope));
+    if (options.release) execFileSync(process.execPath, [path.join(result.dir, 'tools/release.js')], { cwd: result.dir, stdio: 'inherit' });
+    console.log('\nBuilt in ' + result.dir + (options.release ? '. Release files: ' + path.join(result.dir, 'release') : '. Install it with: npm run setup -- --scope ' + scope));
+}
+
+/** Unknown options, a missing value or a second scope throw: a misread --out would write elsewhere. */
+function readArgs(argv) {
+    const { values, positionals } = parseArgs({
+        args: argv,
+        allowPositionals: true,
+        options: { out: { type: 'string' }, 'no-build': { type: 'boolean' }, release: { type: 'boolean' } }
+    });
+    if (positionals.length !== 1) throw new Error('Give one new scope, for example: npm run retarget -- x_acme_iau');
+    if (positionals[0] === DEFAULT_SCOPE) throw new Error('That is already the scope of this project.');
+    if (values.out === '') throw new Error('--out needs a folder.');
+    if (values.release && values['no-build']) throw new Error('--release builds the copy, so it cannot be combined with --no-build.');
+    return { options: values, scope: positionals[0] };
 }
 
 function fail(message) {

@@ -2,6 +2,7 @@
 /**
  * A small in-memory stand-in for the server side of ServiceNow, so the app's real Script Includes
  * run in node: GlideRecord with queries and dot-walks, GlideAggregate counts, GlideDigest, gs.
+ * GlideRecordSecure hides the tables in unreadable. The REST handlers run too (rest()).
  * Only what the app uses is here; an unknown query operator throws instead of passing silently.
  */
 const crypto = require('node:crypto');
@@ -16,13 +17,16 @@ const newId = () => crypto.randomBytes(16).toString('hex');
  * @param {{ tables?: object, properties?: object, user?: { id: string, name: string, roles: string[] }, helper?: boolean, unique?: object, onUpdate?: Function }} options
  *        unique: { table: ['field', ...] }; onUpdate(table, row): return false to refuse a write.
  */
-function createInstance({ tables = {}, properties = {}, user, helper = true, unique = {}, references = {}, defaults = {}, onUpdate = () => true } = {}) {
+function createInstance({ tables = {}, properties = {}, user, helper = true, unique = {}, references = {}, defaults = {}, unreadable = [], onUpdate = () => true } = {}) {
     const db = { sys_update_set: [], sys_update_xml: [], sys_remote_update_set: [], sys_metadata: [], sys_scope: [], sys_properties: [], syslog_app_scope: [], ...tables };
-    const session = { user: user || { id: 'a'.repeat(32), name: 'admin', roles: ['admin'] } };
+    const session = { impersonatedBy: '', user: user || { id: 'a'.repeat(32), name: 'admin', roles: ['admin'] } };
     const log = [];
     let clock = Date.UTC(2027, 0, 1);
     const now = () => { clock += 1000; return new Date(clock).toISOString().slice(0, 19).replace('T', ' '); };
     const LINKS = {
+        sys_user_has_role: { user: 'sys_user', role: 'sys_user_role' },
+        sys_security_acl: { operation: 'sys_security_operation', type: 'sys_security_type' },
+        sys_security_acl_role: { sys_user_role: 'sys_user_role' },
         sys_update_xml: { update_set: 'sys_update_set', remote_update_set: 'sys_remote_update_set' },
         sys_update_set: { parent: 'sys_update_set', application: 'sys_scope' },
         ...references
@@ -69,7 +73,12 @@ function createInstance({ tables = {}, properties = {}, user, helper = true, uni
             });
         }
         isValid() { return !!db[this._table]; }
+        isValidField(field) { return (db[this._table] || []).some((row) => field in row); }
         initialize() { this._row = {}; this._new = true; }
+        setNewGuidValue(id) { this._row.sys_id = id; }
+        addActiveQuery() { this._where.push([['active', '=', '1']]); }
+        getRecordClassName() { return this._table; }
+        getElement(field) { return this._element(field); }
         newRecord() { this._row = { sys_id: newId(), ...(defaults[this._table]?.(db) || {}) }; this._new = true; }
         addQuery(field, operator, value) {
             const term = value === undefined ? [field, '=', operator] : [field, operator, value];
@@ -171,43 +180,89 @@ function createInstance({ tables = {}, properties = {}, user, helper = true, uni
         getAggregate() { return String(this._row.__count); }
     }
 
+    /** With the access rules of the instance: nothing in an unreadable table can be found. */
+    class GlideRecordSecure extends GlideRecord {
+        canRead() { return !unreadable.includes(this._table); }
+        canWrite() { return this.canRead(); }
+        query() { super.query(); if (!this.canRead()) this._rows = []; }
+        get(...args) { return this.canRead() && super.get(...args); }
+    }
+    /** An entry of the application log: ServiceNow writes the source, the user and the time itself, and cuts the message at 4000 characters. */
+    function logRow(level, message) {
+        const row = { sys_id: newId(), message: String(message).slice(0, 4000), source: 'x_iau_app', level, sequence: String(db.syslog_app_scope.length).padStart(8, '0'), sys_created_on: now(), sys_created_by: session.user.name };
+        if (onUpdate('syslog_app_scope', row, 'insert') !== false) db.syslog_app_scope.push(row);
+    }
+
     const sandbox = {
-        GlideRecord, GlideAggregate, GlideRecordSecure: GlideRecord,
+        GlideRecord, GlideAggregate, GlideRecordSecure,
         GlideDateTime: class { constructor() { this.value = now(); } getValue() { return this.value; } },
-        GlideDigest: class { getSHA256Hex(value) { return crypto.createHash('sha256').update(String(value)).digest('hex').toUpperCase(); } },
+        GlideTableHierarchy: class { constructor(table) { this.table = table; } getTables() { return [this.table]; } },
+        GlideFilter: { checkRecord: () => true },
+        GlideDigest: class { getMD5Hex(value) { return crypto.createHash('md5').update(String(value)).digest('hex').toUpperCase(); } getSHA256Hex(value) { return crypto.createHash('sha256').update(String(value)).digest('hex').toUpperCase(); } },
         GlideUpdateManager2: class { saveRecord() {} },
         gs: {
             hasRole: (role) => session.user.roles.includes('admin') || session.user.roles.includes(role),
+            getSession: () => ({ isImpersonating: () => session.impersonatedBy !== '' }),
             getUserID: () => session.user.id,
             getUserName: () => session.user.name,
             getProperty: (name, fallback) => (name in properties ? properties[name] : fallback === undefined ? null : fallback),
             generateGUID: () => newId(),
             minutesAgoStart: () => new Date(clock - 120000).toISOString().slice(0, 19).replace('T', ' '),
-            // The application log: ServiceNow writes the source, the user and the time itself.
-            info: (message) => {
-                const row = { sys_id: newId(), message, source: 'x_iau_app', level: '0', sequence: String(db.syslog_app_scope.length).padStart(8, '0'), sys_created_on: now(), sys_created_by: session.user.name };
-                if (onUpdate('syslog_app_scope', row, 'insert') !== false) db.syslog_app_scope.push(row);
-            },
-            warn() {}, debug() {},
+            info: (message) => logRow('0', message),
+            warn: (message) => logRow('1', message),
+            debug() {},
             error: (message) => log.push(message)
         },
         Class: { create: () => function Klass(...args) { if (this.initialize) this.initialize(...args); } }
     };
     vm.createContext(sandbox);
     const load = (file) => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), sandbox, { filename: file });
-    if (helper) load('src/global/iau_update_sets.js');
+    // The global scope has methods that a scoped app does not get; everything else is the same gs.
+    // The other way round, isImpersonating() works in a scoped app only (seen on the Brazil release).
+    const globalGs = Object.assign(Object.create(sandbox.gs), {
+        getImpersonatingUserName: () => session.impersonatedBy || null,
+        getSession: () => ({ isImpersonating: () => { throw new Error('java.lang.SecurityException: Illegal access to method isImpersonating() in class com.glide.sys.GlideSession'); } })
+    });
+    if (helper) {
+        const source = fs.readFileSync(path.join(root, 'src/global/iau_update_sets.js'), 'utf8');
+        sandbox.x_iau_app_UpdateSets = vm.runInContext('(function(gs) {' + source + '\nreturn x_iau_app_UpdateSets; })', sandbox, { filename: 'iau_update_sets.js' })(globalGs);
+    }
     sandbox.global = helper ? { x_iau_app_UpdateSets: sandbox.x_iau_app_UpdateSets } : {};
+    load('src/server/IAUSession.js');
+    sandbox.x_iau_app = { IAUSession: vm.runInContext('IAUSession', sandbox) };
     load('src/server/IAUGovernance.js');
     load('src/server/IAUReleases.js');
+    load('src/server/IAUService.js');
     // Results come from another realm: copy them, so deepEqual compares plain values.
     const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
     const wrap = (name) => new Proxy({}, { get: (_, method) => (...args) => plain(new sandbox[name]()[method](...args)) });
+    /**
+     * Calls a handler of src/server/modules/rest.js. A module cannot run in this sandbox as it is:
+     * its import becomes the sandbox's own Script Includes, and its exports plain functions.
+     */
+    let handlers;
+    function rest(handler, { path: pathParams = {}, query: queryParams = {}, body, malformed = false } = {}) {
+        if (!handlers) {
+            const source = fs.readFileSync(path.join(root, 'src/server/modules/rest.js'), 'utf8').replace(/^import .*$/m, '');
+            const names = [...source.matchAll(/^export function (\w+)/gm)].map((m) => m[1]);
+            handlers = vm.runInContext('(function() {' + source.replace(/^export /gm, '') + '\nreturn { ' + names.join(', ') + ' }; })()', sandbox, { filename: 'rest.js' });
+        }
+        const sent = {};
+        const request = { pathParams, queryParams, body: { get data() { if (malformed) throw new Error('Unexpected token'); return body === undefined ? undefined : vm.runInContext('(' + JSON.stringify(body) + ')', sandbox); } } };
+        handlers[handler](request, { setStatus: (status) => { sent.status = status; }, setBody: (value) => { sent.body = plain(value); } });
+        return sent;
+    }
+    rest.names = () => [...fs.readFileSync(path.join(root, 'src/server/modules/rest.js'), 'utf8').matchAll(/^export function (\w+)/gm)].map((m) => m[1]);
     return {
-        db, properties, log, sandbox,
+        db, properties, log, sandbox, globalGs,
         releases: wrap('IAUReleases'),
         governance: wrap('IAUGovernance'),
+        service: wrap('IAUService'),
+        rest,
         helper: helper ? wrap('x_iau_app_UpdateSets') : null,
-        as(name, ...roles) { session.user = { id: crypto.createHash('md5').update(name).digest('hex'), name, roles }; }
+        /** Acts as somebody else, as ServiceNow's impersonation does. */
+        impersonate(name, ...roles) { const by = session.user.name; this.as(name, ...roles); session.impersonatedBy = by; },
+        as(name, ...roles) { session.impersonatedBy = ''; session.user = { id: crypto.createHash('md5').update(name).digest('hex'), name, roles }; }
     };
 }
 

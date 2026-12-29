@@ -70,9 +70,10 @@
     /**
      * Two copies of the code with the same length and line breaks: `masked` has comments and the
      * contents of strings and regular expressions blanked (the quotes stay), `plain` has only the
-     * comments blanked. Rules search `masked`, then read string values from `plain`.
+     * comments blanked. Rules search `masked`, then read string values from `plain`. `texts` has the
+     * ranges of the strings and template literals that span lines.
      * @param {string} code
-     * @returns {{ masked: string, plain: string }}
+     * @returns {{ masked: string, plain: string, texts: number[][] }}
      */
     function maskCode(code) {
         var text = String(code || '');
@@ -82,6 +83,7 @@
         var i = 0;
         var last = '';
         var lastWord = '';
+        var texts = [];
         function blank(at, both) {
             if (text[at] === '\n') return;
             masked[at] = ' ';
@@ -102,14 +104,17 @@
             }
             if (c === '"' || c === "'" || c === '`') {
                 var quote = c;
-                i++;
+                var from = ++i;
+                var lines = false;
                 // Blank the contents; a backslash and the character it escapes go together.
                 while (i < n && text[i] !== quote && !(text[i] === '\n' && quote !== '`')) {
                     var escaped = text[i] === '\\' && i + 1 < n;
+                    if (text[i] === '\n' || (escaped && text[i + 1] === '\n')) lines = true;
                     blank(i);
                     if (escaped) blank(i + 1);
                     i += escaped ? 2 : 1;
                 }
+                if (lines) texts.push([from, i]);
                 i++;
                 last = 'a';
                 lastWord = '';
@@ -134,24 +139,29 @@
             }
             i++;
         }
-        return { masked: masked.join(''), plain: plain.join('') };
+        return { masked: masked.join(''), plain: plain.join(''), texts: texts };
+    }
+
+    /** The closing bracket of every opening one, found in one pass and kept for the last text asked about. */
+    var brackets = { text: '', ends: [] };
+    function bracketEnds(masked) {
+        if (brackets.text === masked) return brackets.ends;
+        var openers = { ')': [], '}': [], ']': [] };
+        var closerOf = { '(': ')', '{': '}', '[': ']' };
+        var ends = [];
+        for (var i = 0; i < masked.length; i++) {
+            var c = masked[i];
+            if (closerOf[c]) openers[closerOf[c]].push(i);
+            else if (openers[c] && openers[c].length) ends[openers[c].pop()] = i;
+        }
+        brackets = { text: masked, ends: ends };
+        return ends;
     }
 
     /** Offset of the bracket that closes the one at `open`, or -1. */
     function closingBracket(masked, open) {
-        var pairs = { '(': ')', '{': '}', '[': ']' };
-        var opener = masked[open];
-        var closer = pairs[opener];
-        if (!closer) return -1;
-        var depth = 0;
-        for (var i = open; i < masked.length; i++) {
-            if (masked[i] === opener) depth++;
-            else if (masked[i] === closer) {
-                depth--;
-                if (depth === 0) return i;
-            }
-        }
-        return -1;
+        var end = bracketEnds(masked)[open];
+        return end === undefined ? -1 : end;
     }
 
     /** Splits the arguments of a call at depth 0. `open` is the offset of "(". */
@@ -237,6 +247,11 @@
     var SCRIPT_TABLE_PARENT = Object.freeze({ catalog_script_client: 'sys_script_client', sys_script_ajax: 'sys_script_include' });
     function scriptTableOf(table) { return SCRIPT_TABLE_PARENT[table] || table; }
 
+    /** Where a script field runs. The script of a UI action with "Client" checked holds client and server code. */
+    function scriptKind(table, field, client) {
+        return field.kind === 'server' && table === 'sys_ui_action' && field.field === 'script' && String(client) === 'true' ? 'mixed' : field.kind;
+    }
+
     var SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
 
     /**
@@ -311,6 +326,12 @@
             fix: 'Use gs.info(), gs.warn(), gs.error() or gs.debug(). The source (the second argument of gs.log) can go at the start of the message.',
             fixable: true
         },
+        'global-only-api': {
+            severity: 'error', kinds: ['server', 'mixed'],
+            title: 'An API that scoped applications do not have',
+            why: 'gs.nowDateTime(), gs.print() and Packages (Java classes) work only in the global scope: in a scoped application the line throws an error and the rest of the script does not run.',
+            fix: 'For the time, use new GlideDateTime().getDisplayValue(); for output, gs.info(); for Java classes, the scoped API that does the same.'
+        },
         'gs-sleep': {
             severity: 'warning', kinds: ['server', 'mixed'],
             title: 'gs.sleep()',
@@ -320,13 +341,13 @@
         'set-workflow-false': {
             severity: 'info', kinds: ['server', 'mixed'],
             title: 'setWorkflow(false)',
-            why: 'Business rules, notifications, audit and the update of sys_updated_on/by are all skipped for this update.',
+            why: 'Business rules, script engines (workflows, flows and the notifications they start) and the audit history are skipped for this update. The sys_updated fields still change: only autoSysFields(false), available in the global scope, stops that.',
             fix: 'Keep it only when that is what you want, and add a comment that says why.'
         },
         'hardcoded-sys-id': {
             severity: 'warning',
-            title: 'A sys_id written in the code',
-            why: 'The record may not exist, or have another sys_id, on other instances (records created by hand are not in update sets).',
+            title: 'What looks like a sys_id in the code',
+            why: 'The record may not exist, or have another sys_id, on other instances (records created by hand are not in update sets). A value that only looks like one, such as an MD5 hash, is fine.',
             fix: 'Keep it in a system property (gs.getProperty) or find the record by a name or other unique value.'
         },
         'hardcoded-instance-url': {
@@ -337,7 +358,7 @@
         },
         'eval': {
             severity: 'error',
-            title: 'eval()',
+            title: 'eval() or new Function()',
             why: 'It runs any text as code: a security risk, and hard to debug.',
             fix: 'Use JSON.parse for data, or call the function directly. For stored scripts, use GlideScopedEvaluator.'
         },
@@ -473,6 +494,7 @@
         'multiple-unfiltered': ['glideRecord'],
         'get-unchecked': ['glideRecord'],
         'gs-log': ['gsLog', 'glideSystem'],
+        'global-only-api': ['glideSystem'],
         'gs-sleep': ['scheduledJobs', 'glideSystem'],
         'set-workflow-false': ['glideRecord', 'businessRules'],
         'hardcoded-sys-id': ['glideSystem'],
@@ -557,15 +579,20 @@
         return refs;
     }
 
-    /** GlideRecord-like variables: var gr = new GlideRecord('incident'). */
+    /**
+     * GlideRecord-like variables: var gr = new GlideRecord('incident'). type, table and at are those
+     * of the first use; one name can hold several records in turn, and `all` has each of them.
+     */
     function glideVariables(masked, plain) {
-        var vars = {};
-        var pattern = /(?:\b(?:var|let|const)\s+)?([A-Za-z_$][\w$]*)\s*=\s*new\s+(?:global\.)?(GlideRecordSecure|GlideRecord|GlideAggregate)\s*\(/g;
+        var vars = Object.create(null);
+        // The name starts after another kind of character: without that, a very long name is read again from each of its letters.
+        var pattern = /(^|[^\w$])(?:(?:var|let|const)\s+)?([A-Za-z_$][\w$]*)\s*=\s*new\s+(?:global\.)?(GlideRecordSecure|GlideRecord|GlideAggregate)\s*\(/g;
         var match;
         while ((match = pattern.exec(masked))) {
-            var open = match.index + match[0].length - 1;
-            var call = callArguments(masked, plain, open);
-            vars[match[1]] = { type: match[2], table: literalValue(call.args[0]), at: match.index };
+            var call = callArguments(masked, plain, match.index + match[0].length - 1);
+            var use = { type: match[3], table: literalValue(call.args[0]), at: match.index + match[1].length };
+            if (vars[match[2]]) vars[match[2]].all.push(use);
+            else vars[match[2]] = { type: use.type, table: use.table, at: use.at, all: [use] };
         }
         return vars;
     }
@@ -596,6 +623,9 @@
         }
         return bodies;
     }
+
+    /** Record variables looked at per script: each one is searched for in the whole text. */
+    var MAX_RECORD_NAMES = 200;
 
     /**
      * Checks a script for common ServiceNow mistakes.
@@ -669,7 +699,7 @@
         var when = /display/.test(opts.when || '') ? 'display' : /async/.test(opts.when || '') ? 'async' : opts.when;
         var ctx = {
             text: text, masked: masked, plain: plain, starts: starts, kind: kind, opts: opts, add: add, each: each,
-            references: references, vars: vars, names: Object.keys(vars), serverLike: kind === 'server' || kind === 'mixed', when: when
+            references: references, vars: vars, names: Object.keys(vars).slice(0, MAX_RECORD_NAMES), serverLike: kind === 'server' || kind === 'mixed', when: when
         };
         businessRuleChecks(ctx);
         loopQueryChecks(ctx);
@@ -677,7 +707,7 @@
         glideRecordChecks(ctx);
         serverApiChecks(ctx);
         clientChecks(ctx);
-        var js = javaScriptRules(text, masked, { kind: kind, table: opts.table, ecma: ecma, style: config.style }, add);
+        var js = javaScriptRules(text, masks, { kind: kind, table: opts.table, ecma: ecma, style: config.style }, add);
 
         findings.sort(function(a, b) { return a.line - b.line || SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]; });
         return { findings: findings, references: references, ecma: ecmaKnown ? ecma : null, parsed: js.parsed };
@@ -688,24 +718,31 @@
         var opts = ctx.opts, add = ctx.add, each = ctx.each, when = ctx.when;
         // current.update() in business rules. The when field holds before, after, async_always or before_display.
         if (opts.table === 'sys_script' && when !== 'display') {
-            each(/\bcurrent\s*\.\s*update\s*\(\s*\)/, function(m) {
+            each(/\bcurrent\s*\.\s*update\s*\(/, function(m) {
                 add('current-update', m.index, when ? 'This is a ' + when + ' rule.' : '', when === 'before' ? 'error' : 'warning');
             });
         }
     }
 
-    /** Queries inside loops. */
+    /** Queries inside loops: a record made there, or one made before the loop and queried again in it. */
     function loopQueryChecks(ctx) {
-        var masked = ctx.masked, add = ctx.add, each = ctx.each;
-        // Queries inside loops.
-        var bodies = loopBodies(masked);
-        if (bodies.length) {
-            each(/\bnew\s+(?:global\.)?(GlideRecordSecure|GlideRecord|GlideAggregate)\s*\(/, function(m) {
-                for (var b = 0; b < bodies.length; b++) {
-                    if (m.index > bodies[b][0] && m.index < bodies[b][1]) { add('query-in-loop', m.index, 'new ' + m[1] + ' inside a loop.'); return; }
-                }
+        var add = ctx.add, each = ctx.each;
+        var bodies = loopBodies(ctx.masked);
+        if (!bodies.length) return;
+        var loopsAt = function(offset) { return bodies.filter(function(body) { return offset > body[0] && offset < body[1]; }); };
+        each(/\bnew\s+(?:global\.)?(GlideRecordSecure|GlideRecord|GlideAggregate)\s*\(/, function(m) {
+            if (loopsAt(m.index).length) add('query-in-loop', m.index, 'new ' + m[1] + ' inside a loop.');
+        });
+        ctx.names.forEach(function(name) {
+            each(new RegExp('(^|[^.\\w$])' + escapeRegExp(name) + '\\s*\\.\\s*(query|get)\\s*\\('), function(m) {
+                var at = m.index + m[1].length;
+                // Made in the same loop: reported above.
+                var again = loopsAt(at).some(function(body) {
+                    return !ctx.vars[name].all.some(function(use) { return use.at > body[0] && use.at < body[1]; });
+                });
+                if (again) add('query-in-loop', at, name + '.' + m[2] + '() inside a loop.');
             });
-        }
+        });
     }
 
     /** GlideElement pitfalls: field objects copied or compared with === (declared GlideRecords, and current/previous in server code). */
@@ -716,8 +753,8 @@
          * plain object elsewhere in the file (user.sysId) is not a record. GlideRecord variables
          * count only after they are declared.
          */
-        var parameters = {};
-        var paramPattern = /\bfunction\b[^(]*\(([^)]*)\)|\(([^()]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>/g;
+        var parameters = Object.create(null);
+        var paramPattern = /\bfunction\b[^(){};]{0,200}\(([^)]{0,2000})\)|\(([^()]*)\)\s*=>|(?:^|[^\w$])([A-Za-z_$][\w$]*)\s*=>/g;
         var paramMatch;
         while ((paramMatch = paramPattern.exec(masked))) {
             String(paramMatch[1] || paramMatch[2] || paramMatch[3] || '').split(',').forEach(function(p) {
@@ -725,39 +762,84 @@
                 if (n) parameters[n] = true;
             });
         }
-        function isFieldUse(name, property, offset) {
-            if (!/^[a-z][a-z0-9_]*$/.test(property) || /^(get|set|next|has|is)[A-Z_]/.test(property)) return false;
+        /** chain: what follows the name, ".caller_id.name". */
+        function isFieldUse(name, chain, offset) {
+            var fields = chain.replace(/\s+/g, '').slice(1).split('.');
+            if (!fields.every(function(field) { return /^[a-z][a-z0-9_]*$/.test(field) && !/^(get|set|next|has|is)_/.test(field); })) return false;
             // The same name is also a function parameter somewhere: it may hold anything there.
             if (vars[name] && parameters[name]) return false;
             return !vars[name] || offset > vars[name].at;
         }
         var elementOwners = names.slice();
         if (serverLike) elementOwners.push('current', 'previous');
+        var CHAIN = '((?:\\s*\\.\\s*[A-Za-z_]\\w*)+)';
+        var clean = function(chain) { return chain.replace(/\s+/g, ''); };
+        var pushed = [];
+        each(/\.push\s*\(/, function(m) {
+            callArguments(masked, ctx.plain, m.index + m[0].length - 1).args.forEach(function(arg) {
+                if (arg.masked.length < 5000) pushed.push({ at: m.index, arg: arg });
+            });
+        });
         elementOwners.forEach(function(name) {
             var n = escapeRegExp(name);
-            each(new RegExp('\\.push\\s*\\(\\s*' + n + '\\s*\\.\\s*([A-Za-z_]\\w*)\\s*\\)'), function(m) {
-                if (!isFieldUse(name, m[1], m.index)) return;
-                add('glide-element-copy', m.index, name + '.' + m[1] + ' is pushed.');
+            // push(gr.field), and push({ id: gr.field }).
+            var whole = new RegExp('^\\s*' + n + CHAIN + '\\s*$');
+            var value = new RegExp(':\\s*' + n + CHAIN + '\\s*[,}]', 'g');
+            pushed.forEach(function(push) {
+                var match = whole.exec(push.arg.masked);
+                if (match && isFieldUse(name, match[1], push.at)) add('glide-element-copy', push.at, name + clean(match[1]) + ' is pushed.');
+                value.lastIndex = 0;
+                while ((match = value.exec(push.arg.masked))) {
+                    if (isFieldUse(name, match[1], push.at)) add('glide-element-copy', push.arg.at + match.index + match[0].indexOf(name), name + clean(match[1]) + ' is pushed.');
+                }
             });
-            each(new RegExp('(?:^|[^.\\w$])' + n + '\\s*\\.\\s*([A-Za-z_]\\w*)\\s*(===|!==)'), function(m) {
-                if (!isFieldUse(name, m[1], m.index)) return;
-                add('glide-element-strict', m.index + m[0].indexOf(name), name + '.' + m[1] + ' ' + m[2]);
+            each(new RegExp('(^|[^.\\w$])' + n + CHAIN + '\\s*(===|!==)\\s*(undefined\\b)?'), function(m) {
+                var at = m.index + m[1].length;
+                // typeof gr.field is text, and undefined asks whether the field is there.
+                if (m[4] || /\btypeof[\s(]*$/.test(masked.slice(Math.max(0, at - 20), at)) || !isFieldUse(name, m[2], at)) return;
+                add('glide-element-strict', at, name + clean(m[2]) + ' ' + m[3]);
             });
-            each(new RegExp('(===|!==)\\s*' + n + '\\s*\\.\\s*([A-Za-z_]\\w*)\\b(?!\\s*\\()'), function(m) {
-                if (!isFieldUse(name, m[2], m.index)) return;
-                add('glide-element-strict', m.index, m[1] + ' ' + name + '.' + m[2]);
+            each(new RegExp('(===|!==)\\s*' + n + CHAIN + '(?!\\w)\\s*([([.]|)'), function(m) {
+                // A call at the end (toString()) gives a value, not the field.
+                if (m[3] || /\bundefined\s*$/.test(masked.slice(Math.max(0, m.index - 20), m.index)) || !isFieldUse(name, m[2], m.index)) return;
+                add('glide-element-strict', m.index, m[1] + ' ' + name + clean(m[2]));
             });
+        });
+    }
+
+    /**
+     * Where get() is a statement of its own, so its result is dropped, and no isValidRecord()
+     * follows before the next get(). `n` is the variable name, escaped.
+     */
+    function uncheckedGets(masked, n) {
+        var pattern = new RegExp('(^|[^.\\w$])' + n + '\\s*\\.\\s*get\\s*\\(', 'g');
+        var validates = new RegExp('(?:^|[^.\\w$])' + n + '\\s*\\.\\s*isValidRecord\\s*\\(');
+        var gets = [];
+        var match;
+        while ((match = pattern.exec(masked))) gets.push(match.index + match[1].length);
+        return gets.filter(function(at, i) {
+            var from = at;
+            while (from > 0 && /\s/.test(masked[from - 1])) from--;
+            var before = masked[from - 1] || '';
+            var newLine = masked.slice(from, at).indexOf('\n') > -1;
+            // On a new line it continues the statement before it only after an operator.
+            var statement = before === '' || /[;{}]/.test(before) || (newLine && !/[=(,:?&|!+\-*/%<>[^~.]/.test(before));
+            return statement && !validates.test(masked.slice(at, gets[i + 1]));
         });
     }
 
     /** GlideRecord use: encoded queries built with +, getRowCount(), and per variable limits, filters, unchecked get(), table and field names. */
     function glideRecordChecks(ctx) {
         var masked = ctx.masked, plain = ctx.plain, starts = ctx.starts, add = ctx.add, each = ctx.each, references = ctx.references, vars = ctx.vars, names = ctx.names;
-        // Encoded queries built with +.
+        // Encoded queries built from parts.
         each(/\.addEncodedQuery\s*\(/, function(m) {
             var call = callArguments(masked, plain, m.index + m[0].length - 1);
             var arg = call.args[0];
-            if (arg && /\+/.test(arg.masked) && /[A-Za-z_$]/.test(arg.masked.replace(/(['"])\s*\1/g, ''))) add('encoded-query-concat', m.index);
+            if (!arg) return;
+            var joined = /\+/.test(arg.masked) && /[A-Za-z_$]/.test(arg.masked.replace(/(['"])\s*\1/g, ''));
+            // A template literal with a value in it (its contents are blank in the masked text).
+            var filledIn = arg.masked.indexOf('`') > -1 && arg.plain.indexOf('$' + '{') > -1;
+            if (joined || filledIn) add('encoded-query-concat', m.index);
         });
 
         each(/\.getRowCount\s*\(\s*\)/, function(m) { add('get-row-count', m.index); });
@@ -780,18 +862,21 @@
             each(new RegExp('(?:^|[^.\\w$])' + n + '\\s*\\.\\s*(deleteMultiple|updateMultiple)\\s*\\('), function(m) {
                 if (!filtered) add('multiple-unfiltered', m.index + m[0].indexOf(name), info.table ? 'Table ' + info.table + '.' : '');
             });
-            each(new RegExp('(?:^|[;{}])\\s*' + n + '\\s*\\.\\s*get\\s*\\(', 'm'), function(m) {
-                add('get-unchecked', m.index + m[0].indexOf(name));
-            });
-            if (info.table && IDENTIFIER.test(info.table)) {
-                references.push({ table: info.table, line: lineAt(starts, info.at) });
+            uncheckedGets(masked, n).forEach(function(at) { add('get-unchecked', at); });
+            var named = info.all.filter(function(use) { return use.table && IDENTIFIER.test(use.table); });
+            named.forEach(function(use) { references.push({ table: use.table, line: lineAt(starts, use.at) }); });
+            if (named.length) {
                 each(new RegExp('(?:^|[^.\\w$])' + n + '\\s*\\.\\s*(addQuery|addNullQuery|addNotNullQuery|orderBy|orderByDesc|getValue|setValue|getDisplayValue|setDisplayValue|getElement|addAggregate|groupBy)\\s*\\('), function(m) {
                     var open = m.index + m[0].length - 1;
                     var args = callArguments(masked, plain, open).args;
                     var field = literalValue(m[1] === 'addAggregate' ? args[1] : args[0]);
                     if (!field) return;
                     field = field.split('.')[0];
-                    if (IDENTIFIER.test(field)) references.push({ table: info.table, field: field, line: lineAt(starts, open) });
+                    // Catalog variables, and ref_ joins to an extending table, are not in the dictionary.
+                    if (!IDENTIFIER.test(field) || field === 'variables' || /^ref_/.test(field)) return;
+                    // The record the name holds here: the last one given to it before this call.
+                    var owner = info.all.filter(function(use, i) { return !i || use.at <= open; }).pop();
+                    if (named.indexOf(owner) > -1) references.push({ table: owner.table, field: field, line: lineAt(starts, open) });
                 });
             }
         });
@@ -807,9 +892,12 @@
                 var args = call.args;
                 var edits = [{ start: m.index, end: m.index + m[0].length, text: 'gs.info(' }];
                 // gs.log(message, source): keep the source as a prefix of the message.
-                if (args.length === 2) edits = [{ start: m.index, end: call.close + 1, text: 'gs.info(' + args[1].plain.trim() + ' + ": " + ' + args[0].plain.trim() + ')' }];
-                add('gs-log', m.index, '', null, args.length <= 2 ? { edits: edits } : null);
+                if (args.length === 2) edits = [{ start: m.index, end: call.close + 1, text: 'gs.info((' + args[1].plain.trim() + ') + ": " + (' + args[0].plain.trim() + '))' }];
+                // The source moves in front of the message: not when it does something (a call, ++).
+                var movable = args.length < 2 || (args.length === 2 && !/[(=`]|\+\+|--/.test(args[1].masked));
+                add('gs-log', m.index, '', null, movable ? { edits: edits } : null);
             });
+            each(/(^|[^.\w$])(gs\s*\.\s*(?:nowDateTime|print)(?=\s*\()|Packages(?=\s*\.))/, function(m) { add('global-only-api', m.index + m[1].length, m[2].replace(/\s+/g, '')); });
         }
         each(/\bgs\s*\.\s*sleep\s*\(/, function(m) { add('gs-sleep', m.index); });
         each(/\.setWorkflow\s*\(\s*false\s*\)/, function(m) { add('set-workflow-false', m.index); });
@@ -823,13 +911,24 @@
         }
 
         each(/(?:^|[^.\w$])eval\s*\(/, function(m) { add('eval', m.index + m[0].indexOf('eval')); });
-        each(/\bcatch\s*\(\s*[\w$]*\s*\)\s*\{\s*\}/, function(m) {
+        each(/\bnew\s+Function\s*\(/, function(m) { add('eval', m.index); });
+        each(/\bcatch\s*(?:\(\s*(?:[\w$]+\s*)?\)\s*)?\{\s*\}/, function(m) {
             // A comment inside says it is empty on purpose.
             if (!/\/\/|\/\*/.test(text.slice(m.index, m.index + m[0].length))) add('empty-catch', m.index);
         });
         each(/\bdebugger\s*;/, function(m) { add('debugger', m.index); });
         if (kind === 'server') each(/\bconsole\s*\.\s*\w+\s*\(/, function(m) { add('console-server', m.index); });
         each(/\.getXMLWait\s*\(/, function(m) { add('get-xml-wait', m.index); });
+    }
+
+    /** Whether an onChange function uses its fourth parameter (isLoading, whatever its name). `open` is the offset of "(". */
+    function readsIsLoading(masked, plain, open) {
+        var params = callArguments(masked, plain, open);
+        var name = params.args[3] ? params.args[3].masked.trim() : 'isLoading';
+        var start = masked.indexOf('{', params.close);
+        var end = start < 0 ? -1 : closingBracket(masked, start);
+        var body = masked.slice(start < 0 ? params.close + 1 : start, end < 0 ? masked.length : end);
+        return new RegExp('(^|[^.\\w$])' + escapeRegExp(name) + '(?![\\w$])').test(body);
     }
 
     /** Client code: GlideRecord, the DOM, alert(), gs, onChange without isLoading, synchronous getReference(). */
@@ -845,7 +944,7 @@
             each(/(?:^|[^.\w$])gs\s*\.\s*\w+\s*\(/, function(m) { add('client-gs', m.index + m[0].indexOf('gs')); });
             if (opts.type === 'onChange' || /\bfunction\s+onChange\s*\(/.test(masked)) {
                 var on = /\bfunction\s+onChange\s*\(/.exec(masked);
-                if (on && !/\bisLoading\b/.test(masked)) add('onchange-is-loading', on.index);
+                if (on && !readsIsLoading(masked, plain, on.index + on[0].length - 1)) add('onchange-is-loading', on.index);
             }
         }
         if (kind === 'client' || kind === 'mixed') {
@@ -913,6 +1012,13 @@
             why: 'The script does not compile: nothing in it runs, and ServiceNow refuses to save it.',
             fix: 'Correct the code at the line shown (the message says what the parser expected).',
             refs: [ref('MDN: JavaScript syntax errors', MDN + 'Reference/Errors')]
+        },
+        'too-deep': {
+            severity: 'info', category: 'javascript',
+            title: 'Too deeply nested to check',
+            why: 'The code is nested deeper than the browser can follow (usually generated code), so the JavaScript rules were not all checked.',
+            fix: 'Split long chains and deeply nested code into functions. For generated code, check its source instead.',
+            refs: [ref('ESLint: max-depth', ESLINT + 'max-depth')]
         },
         'es-version': {
             severity: 'error', category: 'javascript',
@@ -1245,20 +1351,59 @@
     /**
      * The JavaScript and readability rules. Edits (fixes) are { start, end, text } in the code.
      * @param {string} text
-     * @param {string} masked the text with comments and strings blanked (maskCode)
+     * @param {{ masked: string, texts: number[][] }} masks the text with comments and strings blanked (maskCode)
      * @param {{ kind?: string, table?: string, ecma?: number, style?: object }} opts
      * @param {function} add add(ruleId, offset, detail, severity, extra)
      */
-    function javaScriptRules(text, masked, opts, add) {
+    function javaScriptRules(text, masks, opts, add) {
         var style = {};
         Object.keys(STYLE_DEFAULTS).forEach(function(k) { style[k] = opts.style && opts.style[k] !== undefined ? opts.style[k] : STYLE_DEFAULTS[k]; });
         var ecma = opts.ecma === 5 ? 5 : 2021;
 
-        // Text rules first: they need no parser and still help when the code does not compile.
-        textRules(text, masked, style, add);
-
         var parsed = parseScript(text, ecma, add);
+        // The text rules need no parser and still help when the code does not compile.
+        textRules(text, masks.masked, multiLineTexts(text, parsed, masks.texts), style, add);
         if (!parsed) return { parsed: false };
+        try {
+            treeRules(text, parsed, opts, ecma, style, add);
+        } catch (error) {
+            if (!isStackError(error)) throw error;
+            add('too-deep', 0);
+            return { parsed: false };
+        }
+        return { parsed: true };
+    }
+
+    /** The browser ran out of stack: acorn turns that into a syntax error of its own. */
+    function isStackError(error) {
+        return error instanceof RangeError || /stack space|call stack|too much recursion/i.test(String(error && error.message));
+    }
+
+    /** Offsets of the line breaks that are part of a string or a template literal. */
+    function multiLineTexts(text, parsed, maskedTexts) {
+        var ranges = maskedTexts;
+        if (parsed) {
+            // The parser also knows the templates inside templates.
+            try {
+                ranges = [];
+                walkAst(parsed.ast, function(n) {
+                    if (n.type === 'TemplateElement' || (n.type === 'Literal' && n.loc.start.line !== n.loc.end.line)) ranges.push([n.start, n.end]);
+                    return true;
+                });
+            } catch (error) {
+                if (!isStackError(error)) throw error;
+                ranges = maskedTexts;
+            }
+        }
+        var breaks = new Set();
+        ranges.forEach(function(range) {
+            for (var at = text.indexOf('\n', range[0]); at > -1 && at < range[1]; at = text.indexOf('\n', at + 1)) breaks.add(at);
+        });
+        return breaks;
+    }
+
+    /** The rules that need the parsed code. */
+    function treeRules(text, parsed, opts, ecma, style, add) {
         var ast = parsed.ast;
         parsed.semicolons.forEach(function(pos) {
             // A statement that ends at the end of a line with no semicolon. Not after } of a block-like expression.
@@ -1282,36 +1427,43 @@
         declarationRules(scoping.scopes, ast, ecma, add);
         if (opts.table === 'sys_script' && ctx.server) businessRuleScope(ast, add);
         if (style.quotes === 'single' || style.quotes === 'double') quoteRules(ast, text, style.quotes === 'single' ? "'" : '"', add);
-        return { parsed: true };
     }
 
-    /** Indentation, trailing spaces, line length, empty lines and unusual spaces, line by line. */
-    function textRules(text, masked, style, add) {
+    /**
+     * Indentation, trailing spaces, line length, empty lines and unusual spaces, line by line.
+     * inText: the line breaks inside strings and templates, where spaces are part of the value.
+     */
+    function textRules(text, masked, inText, style, add) {
         var lines = text.split('\n');
         var offset = 0;
         var detected = detectIndent(lines);
         var wanted = style.indent === 'tabs' ? { style: 'tabs', size: 1 } : style.indent === 'spaces' ? { style: 'spaces', size: Number(style.indentSize) || 4 } : detected;
         var unit = wanted ? (wanted.style === 'tabs' ? '\t' : new Array(wanted.size + 1).join(' ')) : '';
         var empty = 0;
+        var maxEmpty = Number(style.maxEmptyLines);
         lines.forEach(function(line, i) {
             var body = line.replace(/\r$/, '');
             var lead = /^[ \t]*/.exec(body)[0];
-            var trailing = /[ \t]+$/.exec(body);
-            if (trailing && body.trim()) add('no-trailing-spaces', offset + trailing.index, '', null, { edits: [{ start: offset + trailing.index, end: offset + body.length, text: '' }] });
-            if (body.trim() && wanted && lead && !/^\s*\*/.test(body)) indentRule(lead, offset, wanted, unit, style, add);
+            var startsInText = inText.has(offset - 1);
+            var kept = body.length;
+            while (kept && (body[kept - 1] === ' ' || body[kept - 1] === '\t')) kept--;
+            if (kept < body.length && body.trim() && !inText.has(offset + line.length)) add('no-trailing-spaces', offset + kept, '', null, { edits: [{ start: offset + kept, end: offset + body.length, text: '' }] });
+            if (body.trim() && !startsInText && wanted && lead && !/^\s*\*/.test(body)) indentRule(lead, offset, wanted, unit, style, add);
             var max = Number(style.maxLen) || 0;
             var visible = body.replace(/\t/g, '    ');
             if (max && visible.length > max && !/^\s*(\/\/|\*|\/\*)/.test(body) && !/https?:\/\//.test(body)) add('max-len', offset + Math.min(body.length, max), visible.length + ' characters; the limit is ' + max + '.');
-            empty = body.trim() ? 0 : empty + 1;
-            if (empty === (Number(style.maxEmptyLines) || 2) + 1) {
+            // What follows the last line break is the end of the file, not a line.
+            var endOfFile = i === lines.length - 1 && !line;
+            empty = body.trim() || startsInText || endOfFile ? 0 : empty + 1;
+            if (empty === maxEmpty + 1) {
                 // Remove this empty line and the following ones.
                 var end = offset;
                 for (var k = i; k < lines.length && !lines[k].trim(); k++) end += lines[k].length + 1;
-                add('no-multiple-empty-lines', offset, 'More than ' + style.maxEmptyLines + ' empty lines.', null, { edits: [{ start: offset, end: Math.min(end, text.length), text: '' }] });
+                add('no-multiple-empty-lines', offset, 'More than ' + maxEmpty + ' empty line' + (maxEmpty === 1 ? '' : 's') + '.', null, { edits: [{ start: offset, end: Math.min(end, text.length), text: '' }] });
             }
             // Outside strings and comments only: there a special space may be meant.
             var inCode = IRREGULAR_SPACE.exec(masked.slice(offset, offset + body.length));
-            if (inCode) {
+            if (inCode && !startsInText && !inText.has(offset + line.length)) {
                 var at = offset + inCode.index;
                 var ch = body.charAt(inCode.index);
                 add('no-irregular-whitespace', at, 'Character U+' + ('000' + ch.charCodeAt(0).toString(16).toUpperCase()).slice(-4) + '.', null,
@@ -1332,6 +1484,7 @@
         for (var c = 0; c < lead.length; c++) width = lead[c] === '\t' ? width + size - (width % size) : width + 1;
         var levels = Math.floor(width / size);
         var fixed = new Array(levels + 1).join(unit) + new Array(width - levels * size + 1).join(' ');
+        if (fixed === lead) return; // less than one level: nothing to change
         var edit = { edits: [{ start: offset, end: offset + lead.length, text: fixed }] };
         if (mixed) {
             add('no-mixed-spaces-and-tabs', offset, '', null, edit);
@@ -1354,6 +1507,10 @@
         try {
             return { ast: acorn.parse(text, options), semicolons: semicolons };
         } catch (error) {
+            if (isStackError(error)) {
+                add('too-deep', 0);
+                return null;
+            }
             var where = typeof error.pos === 'number' ? error.pos : 0;
             if (ecma === 5) {
                 try {
@@ -1361,9 +1518,15 @@
                     var first = firstModernSyntax(modern);
                     add('es-version', first ? first.node.start : where, 'It uses ' + (first ? first.what : 'newer syntax') + ', which needs ECMAScript 2021 (ES12) mode.');
                     return null;
-                } catch (e) { /* a real syntax error: reported below */ }
+                } catch (e) {
+                    if (isStackError(e)) {
+                        add('too-deep', 0);
+                        return null;
+                    }
+                    // Otherwise a real syntax error: reported below.
+                }
             }
-            add('syntax-error', where, String(error.message).replace(/\s*\(\d+:\d+\)$/, '') + ' (' + ECMA_VERSIONS[ecma].label + ').');
+            add('syntax-error', where, String(error.message).replace(/ ?\(\d+:\d+\)$/, '').slice(0, 300) + ' (' + ECMA_VERSIONS[ecma].label + ').');
             return null;
         }
     }
@@ -1377,7 +1540,7 @@
         var scopes = [];
         var scopeOf = new Map();
         function newScope(node, kind, parentScope) {
-            var s = { node: node, kind: kind, parent: parentScope, names: {}, top: kind === 'program' };
+            var s = { node: node, kind: kind, parent: parentScope, names: Object.create(null), top: kind === 'program' };
             scopes.push(s);
             scopeOf.set(node, s);
             return s;
@@ -1513,14 +1676,24 @@
         if (n.type !== 'ConditionalExpression') checkBranches(n, ctx);
     }
 
+    /** The type a side always has ('string' for typeof x and for text), or '' when it can differ. */
+    function knownType(side) {
+        side = unwrap(side);
+        if (side.type === 'UnaryExpression' && side.operator === 'typeof') return 'string';
+        return side.type === 'Literal' && side.value !== null && !side.regex ? typeof side.value : '';
+    }
+
+    function sameKnownType(a, b) { return !!knownType(a) && knownType(a) === knownType(b); }
+
     function checkEquality(n, ctx) {
         var isNull = function(side) { side = unwrap(side); return side.type === 'Literal' && side.value === null; };
         if ((n.operator !== '==' && n.operator !== '!=') || isNull(n.left) || isNull(n.right)) return;
         var opStart = ctx.text.indexOf(n.operator, n.left.end);
         var glide = isGlideField(n.left) || isGlideField(n.right);
-        // Comparing a GlideElement with == converts it on purpose: no automatic fix there.
+        // Comparing a GlideElement with == converts it on purpose, and "5" == 5 is true: an automatic
+        // fix only where both sides always have the same type, so the result cannot change.
         ctx.add('eqeqeq', opStart, glide ? 'One side may be a GlideRecord field (an object): === would compare the object. Compare its value instead.' : '', null,
-            glide ? null : { edits: [{ start: opStart, end: opStart + 2, text: n.operator + '=' }] });
+            !glide && sameKnownType(n.left, n.right) ? { edits: [{ start: opStart, end: opStart + 2, text: n.operator + '=' }] } : null);
     }
 
     function checkNaNCompare(n, ctx) {
@@ -1538,8 +1711,18 @@
         if (pair && pair.type === 'Literal' && typeof pair.value === 'string' && TYPEOF_RESULTS.indexOf(pair.value) < 0) ctx.add('valid-typeof', pair.start, '"' + pair.value + '"');
     }
 
+    /** Whether the code after this statement is never reached: break, return..., also in every branch of an if or try. */
+    function alwaysLeaves(n) {
+        if (!n) return false;
+        if (/^(BreakStatement|ReturnStatement|ThrowStatement|ContinueStatement)$/.test(n.type)) return true;
+        if (n.type === 'BlockStatement') return n.body.some(alwaysLeaves);
+        if (n.type === 'IfStatement') return alwaysLeaves(n.consequent) && alwaysLeaves(n.alternate);
+        if (n.type === 'TryStatement') return alwaysLeaves(n.finalizer) || (alwaysLeaves(n.block) && (!n.handler || alwaysLeaves(n.handler.body)));
+        return false;
+    }
+
     function checkSwitch(n, ctx) {
-        var seen = {};
+        var seen = Object.create(null);
         n.cases.forEach(function(c, i) {
             if (c.test) {
                 var key = ctx.text.slice(c.test.start, c.test.end).replace(/\s+/g, '');
@@ -1549,10 +1732,8 @@
             var last = c.consequent[c.consequent.length - 1];
             var next = n.cases[i + 1];
             if (!next || !last) return;
-            var ends = /^(BreakStatement|ReturnStatement|ThrowStatement|ContinueStatement)$/.test(last.type)
-                || (last.type === 'BlockStatement' && last.body.length > 0 && /^(BreakStatement|ReturnStatement|ThrowStatement)$/.test(last.body[last.body.length - 1].type));
             var marked = /falls?\s?through/i.test(ctx.text.slice(last.end, next.start));
-            if (!ends && !marked) ctx.add('no-fallthrough', next.start);
+            if (!c.consequent.some(alwaysLeaves) && !marked) ctx.add('no-fallthrough', next.start);
         });
     }
 
@@ -1590,12 +1771,27 @@
         if (depth === ctx.depthLimit + 1) ctx.add('max-depth', n.start, 'Depth ' + depth + '; the limit is ' + ctx.depthLimit + '.');
     }
 
+    /** Whether an identifier is assigned to: =, ++, for...of/in, destructuring, also in parentheses. */
+    function isWriteTarget(n, path) {
+        var child = n;
+        for (var i = path.length - 1; i >= 0; i--) {
+            var p = path[i];
+            if (p.type === 'UpdateExpression') return true;
+            if (/^(AssignmentExpression|ForOfStatement|ForInStatement)$/.test(p.type)) return p.left === child;
+            var inPattern = /^(ArrayPattern|ObjectPattern|RestElement|ParenthesizedExpression)$/.test(p.type)
+                || (p.type === 'Property' && p.value === child) || (p.type === 'AssignmentPattern' && p.left === child);
+            if (!inPattern) return false;
+            child = p;
+        }
+        return false;
+    }
+
     /** The checks per kind of syntax node: check(node, parent, path, ctx). */
     var NODE_CHECKS = {
         Identifier: function(n, parent, path, ctx) {
             if (!isReference(n, parent)) return;
             var decl = resolveName(n.name, ctx.scope);
-            var written = !!parent && ((parent.type === 'AssignmentExpression' && parent.left === n) || parent.type === 'UpdateExpression');
+            var written = isWriteTarget(n, path);
             if (decl) {
                 if (written) decl.writes++;
                 if (!written || parent.type === 'UpdateExpression' || parent.operator !== '=') decl.refs++;
@@ -1609,13 +1805,15 @@
             checkTypeof(n, ctx);
         },
         CallExpression: function(n, parent, path, ctx) {
-            if (n.callee.type === 'Identifier' && n.callee.name === 'parseInt' && n.arguments.length === 1 && !resolveName('parseInt', ctx.scope)) {
+            if (n.callee.type === 'Identifier' && n.callee.name === 'parseInt' && n.arguments.length === 1 && n.arguments[0].type !== 'SpreadElement' && !resolveName('parseInt', ctx.scope)) {
                 ctx.add('radix', n.start, '', null, { edits: [{ start: n.arguments[0].end, end: n.arguments[0].end, text: ', 10' }] });
             }
         },
         NewExpression: function(n, parent, path, ctx) {
             if (n.callee.type === 'Identifier' && /^(String|Number|Boolean)$/.test(n.callee.name) && !resolveName(n.callee.name, ctx.scope)) {
-                ctx.add('no-new-wrappers', n.start, 'new ' + n.callee.name + '(...)', null, { edits: [{ start: n.start, end: n.callee.start, text: '' }] });
+                // new String without parentheses would become the function itself.
+                var called = ctx.text.slice(n.callee.end, n.end).indexOf('(') > -1;
+                ctx.add('no-new-wrappers', n.start, 'new ' + n.callee.name + '(...)', null, called ? { edits: [{ start: n.start, end: n.callee.start, text: '' }] } : null);
             }
         },
         IfStatement: checkTest,
@@ -1624,7 +1822,7 @@
         ForStatement: checkTest,
         ConditionalExpression: checkTest,
         ObjectExpression: function(n, parent, path, ctx) {
-            var keys = {};
+            var keys = Object.create(null);
             n.properties.forEach(function(p) {
                 if (p.type !== 'Property' || p.computed || p.kind !== 'init') return;
                 var k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
@@ -1750,14 +1948,14 @@
         },
         {
             id: 'missing-servicenow-app', level: 'low', platform: true,
-            pattern: /"?(sn_\w+)(?:\.[\w.$]+)?"? is not defined/,
+            pattern: /(?:^|[^\w$.])(?:global\.)?(sn_\w+)(?:\.[\w.$]+)?"? is not defined/,
             title: 'ServiceNow application {1} is not available',
             cause: 'Code, usually the platform\'s own, calls the ServiceNow application {1}, which is not installed or not active on this instance.',
             fixes: ['If a feature you use needs it, install or activate {1}.', 'In your own code, check first that the application is active (new GlidePluginManager().isActive(...)).']
         },
         {
             id: 'script-not-defined', level: 'critical',
-            pattern: /"?([\w$.]+)"? is not defined/,
+            pattern: /(?:^|[^\w$.])([\w$.]+)"? is not defined/,
             title: 'Script error: {1} is not defined',
             cause: 'A script uses {1}, which does not exist where it runs: a script include or variable that is misspelled, inactive, from a plugin that is not installed, or not accessible from this scope (scoped script includes need their scope prefix, such as x_acme_app.MyUtil).',
             fixes: ['Open the script (link below) at the line in the message.', 'Check the name, that the script include is active, and its "Accessible from" setting.', 'In a scoped app, call other scopes with their prefix (global.MyUtil) and add a cross-scope privilege if one is asked for.']
@@ -1771,7 +1969,7 @@
         },
         {
             id: 'script-not-function', level: 'critical',
-            pattern: /Cannot find function ([\w$]+) in object|undefined is not a function|([\w$.]+) is not a function/,
+            pattern: /Cannot find function ([\w$]+) in object|undefined is not a function|(?:^|[^\w$.])([\w$.]+) is not a function/,
             title: 'Script error: calling something that is not a function',
             cause: 'A script calls a method that the object does not have: a typo, a script include without that method, or a GlideElement used as a string (call getValue() or toString() first).',
             fixes: ['Open the script at the line in the message and check the object and the method name.', 'For field values, use gr.getValue("field") before string methods such as split or indexOf.']
@@ -1849,7 +2047,7 @@
         },
         {
             id: 'auth', level: 'high',
-            pattern: /401|403 Forbidden|Unauthorized|authentication failed|Failed to authenticate|invalid_grant|invalid_client|credential error/i,
+            pattern: /\b401\b|403 Forbidden|Unauthorized|authentication failed|Failed to authenticate|invalid_grant|invalid_client|credential error/i,
             title: 'Authentication failed',
             cause: 'An integration was refused: wrong or expired credentials, an expired OAuth token, or missing rights on the other system.',
             fixes: ['Check the credentials or OAuth profile used by the integration (Connection & Credential aliases, REST message).', 'Test the REST message from its form.']
@@ -1919,13 +2117,25 @@
         }
     ]);
 
+    /**
+     * Log text comes from anywhere and can be very long, so the searches below look at a part of it
+     * only. A signature has 200 characters: this much is enough for it, however much is replaced.
+     */
+    var SIGNATURE_TEXT = 2000;
+    /** The start and the end of a message: what failed, and the cause that ends a stack. */
+    function searchedText(message) {
+        var text = String(message || '');
+        return text.length > 4000 ? text.slice(0, 3000) + '\n' + text.slice(-1000) : text;
+    }
+
     /** Removes what changes from one copy of an error to the next. */
     function signatureOf(message) {
         return String(message || '')
             .replace(/\s+/g, ' ')
+            .slice(0, SIGNATURE_TEXT)
             .replace(/[0-9a-f]{32}/gi, '<id>')
             .replace(/\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?\b/g, '<time>')
-            .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '<email>')
+            .replace(/\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}\b/g, '<email>')
             .replace(/\b[A-Z]{2,8}\d{5,}\b/g, '<number>')
             .replace(/\b0x[0-9a-f]+\b/gi, '<hex>')
             .replace(/\d+/g, '#')
@@ -1999,7 +2209,7 @@
      */
     function classifyMessage(message, level, source) {
         // The source is matched too: some jobs name themselves only there (UADownloader-...).
-        var text = String(message || '') + (source ? '\n[source] ' + source : '');
+        var text = searchedText(message) + (source ? '\n[source] ' + String(source).slice(0, 200) : '');
         for (var i = 0; i < LOG_RULES.length; i++) {
             var rule = LOG_RULES[i];
             var match = rule.pattern.exec(text);
@@ -2035,7 +2245,7 @@
      * @returns {Array<object>} groups, most critical first, then most frequent
      */
     function analyzeLogEntries(entries) {
-        var groups = {};
+        var groups = Object.create(null);
         (entries || []).forEach(function(entry) {
             var clean = cleanMessage(entry);
             var signature = signatureOf(clean.message);
@@ -2062,8 +2272,8 @@
                     copies: 0,
                     first: '',
                     last: '',
-                    sources: {},
-                    users: {},
+                    sources: Object.create(null),
+                    users: Object.create(null),
                     links: [],
                     ids: [],
                     table: entry.table || 'syslog',
@@ -2155,7 +2365,7 @@
 
     /** Whether an encoded condition (filter_condition, conditions) names the field. */
     function conditionNames(condition, field) {
-        return new RegExp('(^|\\^|OR|NQ|\\.)' + escapeRegExp(field) + '(=|!=|IN|NOT|LIKE|STARTSWITH|ENDSWITH|ISEMPTY|ISNOTEMPTY|VALCHANGES|CHANGES|<|>|SAMEAS|NSAMEAS|BETWEEN|DATEPART|ON|EMPTYSTRING|ANYTHING|\\.|$|\\^)').test(String(condition || ''));
+        return new RegExp('(^|\\^|OR|NQ|\\.)' + escapeRegExp(field) + '(=|!=|IN|NOT|LIKE|STARTSWITH|ENDSWITH|ISEMPTY|ISNOTEMPTY|VALCHANGES|CHANGES|<|>|SAMEAS|NSAMEAS|BETWEEN|DATEPART|DYNAMIC|RELATIVE|MORETHAN|LESSTHAN|GT_|LT_|ON|EMPTYSTRING|ANYTHING|\\.|$|\\^)').test(String(condition || ''));
     }
 
     /** Whether a template value ("state=2^priority=1") sets the field. */
@@ -2169,6 +2379,7 @@
 
     var MUTED_KEY = APP_SCOPE + '.diagnostics.muted';
     var MAX_LOG_ROWS = 3000;
+    var MAX_SHOWN_GROUPS = 300;
 
     /** Error sources besides the system log. Each gives entries for analyzeLogEntries. */
     var ERROR_SOURCES = Object.freeze([
@@ -2224,11 +2435,29 @@
         try { return window.g_ck || (window.parent && window.parent.g_ck) || ''; } catch (e) { return window.g_ck || ''; }
     }
 
+    var SIGNED_OUT = 'Your session has ended. Sign in again and reload this page.';
+
+    /**
+     * The JSON body of an answer, or an error with the message to show. The app's REST API wraps
+     * its errors ({ result: { error: { message } } }), the platform's do not. After the session
+     * ends, a request can also be answered with the login page, as a success.
+     */
+    function readAnswer(response) {
+        if (response.status === 401) return Promise.reject(new Error(SIGNED_OUT));
+        return response.json().catch(function(error) {
+            if (error && error.name === 'SyntaxError') return null; // not JSON
+            throw error;
+        }).then(function(body) {
+            var failure = body && ((body.result && body.result.error) || body.error);
+            if (!response.ok) throw new Error((failure && failure.message) || 'HTTP ' + response.status);
+            if (!body && response.status !== 204) throw new Error(SIGNED_OUT);
+            return body || {};
+        });
+    }
+
     function getJson(url) {
         return fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json', 'X-UserToken': token() } }).then(function(response) {
-            if (response.status === 401) throw new Error('Your session has ended. Sign in again and reload this page.');
-            return response.json().catch(function() { return {}; }).then(function(body) {
-                if (!response.ok) throw new Error((body && body.error && body.error.message) || ('HTTP ' + response.status));
+            return readAnswer(response).then(function(body) {
                 return { result: body.result, total: Number(response.headers.get('X-Total-Count') || 0) };
             });
         });
@@ -2245,36 +2474,67 @@
         return '/api/now/table/' + table + '?' + params.toString();
     }
 
-    function readTable(table, query, fields, limit, displayValue) {
-        return getJson(tableUrl(table, query, fields, limit, displayValue)).then(function(r) { return r.result || []; });
+    var UNEXPECTED = 'The server gave an unexpected answer. Reload the page; if it stays, check that the app and the page have the same version.';
+
+    /**
+     * Whether an answer has what the page needs. A shape is a type name, [a shape for every item]
+     * or an object of shapes; a name that ends in "?" may be missing.
+     */
+    function hasShape(value, shape) {
+        if (typeof shape === 'string') return typeof value === shape;
+        if (Array.isArray(shape)) return Array.isArray(value) && (!shape.length || value.every(function(item) { return hasShape(item, shape[0]); }));
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        return Object.keys(shape).every(function(key) {
+            var name = key.replace('?', '');
+            return (name !== key && (value[name] === undefined || value[name] === null)) || hasShape(value[name], shape[key]);
+        });
     }
 
-    var hierarchyCache = {};
+    /** The answer, or an error with one plain message when it is not what the page needs. */
+    function checkAnswer(value, shape) {
+        if (!hasShape(value, shape)) throw new Error(UNEXPECTED);
+        return value;
+    }
+
+    function readTable(table, query, fields, limit, displayValue) {
+        return getJson(tableUrl(table, query, fields, limit, displayValue)).then(function(r) { return checkAnswer(r.result, [{}]); });
+    }
+
+    /** The answer kept under a key, or a new one. A failure is not kept: the next call asks again. */
+    function cached(cache, key, ask) {
+        if (!cache[key]) {
+            cache[key] = ask();
+            cache[key].catch(function() { delete cache[key]; });
+        }
+        return cache[key];
+    }
+
+    var hierarchyCache = Object.create(null);
     /** The table and the tables it extends, nearest first. */
     function tableHierarchy(table) {
-        if (hierarchyCache[table]) return hierarchyCache[table];
-        hierarchyCache[table] = (function walk(name, out) {
-            if (!name || out.length > 10) return Promise.resolve(out);
-            return readTable('sys_db_object', 'name=' + name, 'name,super_class.name', 1).then(function(rows) {
-                if (!rows.length) return out;
-                out.push(name);
-                return walk(rows[0]['super_class.name'], out);
-            });
-        })(table, []);
-        return hierarchyCache[table];
+        return cached(hierarchyCache, table, function() {
+            return (function walk(name, out) {
+                if (!name || out.length > 10) return Promise.resolve(out);
+                return readTable('sys_db_object', 'name=' + name, 'name,super_class.name', 1).then(function(rows) {
+                    if (!rows.length) return out;
+                    out.push(name);
+                    return walk(rows[0]['super_class.name'], out);
+                });
+            })(table, []);
+        });
     }
 
-    var fieldCache = {};
+    var SYSTEM_FIELDS = ['sys_id', 'sys_created_on', 'sys_created_by', 'sys_updated_on', 'sys_updated_by', 'sys_mod_count', 'sys_class_name', 'sys_domain', 'sys_tags'];
+    var fieldCache = Object.create(null);
+    /** Whether a table (or one it extends) has a field; null when there is no such table. */
     function fieldExists(table, field) {
-        var key = table + '.' + field;
-        if (!(key in fieldCache)) {
-            fieldCache[key] = tableHierarchy(table).then(function(tables) {
+        return cached(fieldCache, table + '.' + field, function() {
+            return tableHierarchy(table).then(function(tables) {
                 if (!tables.length) return null;
-                if (/^sys_/.test(field) && ['sys_id', 'sys_created_on', 'sys_created_by', 'sys_updated_on', 'sys_updated_by', 'sys_mod_count', 'sys_class_name', 'sys_domain', 'sys_tags'].indexOf(field) > -1) return true;
+                if (SYSTEM_FIELDS.indexOf(field) > -1) return true;
                 return readTable('sys_dictionary', 'nameIN' + tables.join(',') + '^element=' + field, 'element', 1).then(function(rows) { return rows.length > 0; });
             });
-        }
-        return fieldCache[key];
+        });
     }
 
     /* ---------- DOM helpers ---------- */
@@ -2341,7 +2601,7 @@
         '@media (prefers-color-scheme:dark){#iau-diagnostics-root[data-iau-theme="system"]{' + DARK_COLORS + '}}',
         '#iau-diagnostics-root *{box-sizing:border-box;}',
         '@keyframes iau-view-in{from{opacity:0;transform:translateY(5px)}}',
-        '#iau-diagnostics-root [data-iau-d-panel]>*{animation:iau-view-in .24s var(--tn-ease) both;}',
+        '#iau-diagnostics-root [data-iau-d-panel]>div>*{animation:iau-view-in .24s var(--tn-ease) both;}',
         '#iau-diagnostics-root .iau-d-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:2px;}',
         '#iau-diagnostics-root .iau-d-top h1{font-size:22px;font-weight:600;margin:0;}',
         '#iau-diagnostics-root .iau-d-sub{color:var(--tn-muted);margin:0 0 16px;font-size:13px;}',
@@ -2473,7 +2733,10 @@
 
         function show(id, fromClick) {
             tabButtons.forEach(function(b) { b.setAttribute('aria-selected', String(b.getAttribute('data-iau-d-tab') === id)); });
+            // A container of its own per view: an answer that arrives late is drawn in the one that is gone.
             panel.textContent = '';
+            var view = h('div', {});
+            panel.appendChild(view);
             if (fromClick) {
                 var url = new URL(window.location.href);
                 url.search = '?tab=' + id;
@@ -2481,15 +2744,15 @@
                 params = new URLSearchParams();
             }
             if (id === 'errors') {
-                renderErrorsTab(panel, params);
+                renderErrorsTab(view, params);
             } else if (id === 'code') {
-                renderCodeTab(panel, params);
+                renderCodeTab(view, params);
             } else if (id === 'practices') {
-                renderPracticesTab(panel, params);
+                renderPracticesTab(view, params);
             } else if (id === 'rules') {
-                renderRulesTab(panel);
+                renderRulesTab(view);
             } else {
-                renderFieldTab(panel, params);
+                renderFieldTab(view, params);
             }
         }
         show(tab, false);
@@ -2530,6 +2793,8 @@
         panel.appendChild(statusLine(''));
         panel.appendChild(output);
         var groups = [];
+        var unreadable = [];
+        var scriptRows = Object.create(null); // the scripts named in the errors of this scan
         var shown = { critical: true, high: true, medium: true, low: true };
 
         function draw() {
@@ -2554,8 +2819,10 @@
                     hiddenMuted ? h('button', { class: 'iau-d-btn small', type: 'button', onclick: function() { writeMuted([]); draw(); } }, 'Show the ones I hid') : null));
             }
             var list = visible.filter(function(g) { return shown[g.level]; });
-            if (!list.length) output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, groups.length ? 'Nothing to show with these filters.' : 'No errors in this period.'));
-            list.forEach(function(g) { output.appendChild(errorCard(g, draw)); });
+            if (!list.length) output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, groups.length ? 'Nothing to show with these filters.' : unreadable.length ? 'Not complete: no errors in what could be read.' : 'No errors in this period.'));
+            list.slice(0, MAX_SHOWN_GROUPS).forEach(function(g) { output.appendChild(errorCard(g, draw)); });
+            if (list.length > MAX_SHOWN_GROUPS) output.appendChild(h('div', { class: 'iau-d-note' }, (list.length - MAX_SHOWN_GROUPS) + ' more groups. Turn levels off above, or choose a shorter period, to see them.'));
+            linkScriptNames(output, list.slice(0, MAX_SHOWN_GROUPS), scriptRows);
         }
 
         function run() {
@@ -2565,11 +2832,12 @@
             setStatus(panel, 'Reading the system log and the other error sources…');
             readErrorSources(hours, warnings.checked).then(function(scanned) {
                 groups = scanned.groups;
+                unreadable = scanned.unreadable;
                 var total = scanned.total;
                 setStatus(panel, total + ' log entr' + (total === 1 ? 'y' : 'ies') + (scanned.capped ? ' (the newest ' + MAX_LOG_ROWS + ')' : '') + ' in ' + groups.length + ' group' + (groups.length === 1 ? '' : 's')
-                    + (scanned.unreadable.length ? '. Could not read: ' + scanned.unreadable.join(', ') + '.' : '.'));
+                    + ('.' + couldNotRead(unreadable)), unreadable.length > 0);
+                scriptRows = Object.create(null);
                 draw();
-                linkScriptNames(output, groups);
             }).catch(function(error) {
                 setStatus(panel, 'Could not read the system log: ' + error.message, true);
             }).then(function() { scan.disabled = false; });
@@ -2679,8 +2947,9 @@
     /**
      * For errors that name a script: the script's name on the link, and its code around the
      * failing line (or a note that the record does not exist here, instead of a dead link).
+     * scriptRows keeps the records read, as the cards are drawn again with every filter.
      */
-    function linkScriptNames(container, groups) {
+    function linkScriptNames(container, groups, scriptRows) {
         groups.filter(function(g) { return g.location; }).slice(0, 40).forEach(function(g) {
             var loc = g.location;
             var spec = SCRIPT_TABLES[scriptTableOf(loc.table)];
@@ -2688,7 +2957,7 @@
             var nameField = spec ? spec.name : 'sys_id';
             var codeField = loc.field || (spec && spec.fields[0].field) || 'script';
             var key = loc.table + ':' + loc.sys_id;
-            readTable(loc.table, 'sys_id=' + loc.sys_id, [nameField, 'sys_scope', codeField].join(','), 1, true).then(function(rows) {
+            cached(scriptRows, key + ':' + codeField, function() { return readTable(loc.table, 'sys_id=' + loc.sys_id, [nameField, 'sys_scope', codeField].join(','), 1, true); }).then(function(rows) {
                 var row = rows[0];
                 var anchors = container.querySelectorAll('[data-iau-d-script-link="' + key + '"]');
                 var excerpts = container.querySelectorAll('[data-iau-d-excerpt="' + key + '"]');
@@ -2739,17 +3008,18 @@
         check.addEventListener('click', function() { lintScope(panel, output, scopeInput.value.trim(), Number(days.value), check); });
         scopeInput.addEventListener('keydown', function(e) { if (e.key === 'Enter') check.click(); });
         if (table && SYS_ID.test(sysId)) {
-            lintRecord(panel, output, table, sysId);
+            lintRecord(panel, output, table, sysId, check);
         } else {
             lintScope(panel, output, scopeArg, 0, check);
         }
     }
 
     /** Lints every script field of one record and shows the code with the findings. */
-    function lintRecord(panel, output, table, sysId) {
+    function lintRecord(panel, output, table, sysId, button) {
         var spec = SCRIPT_TABLES[scriptTableOf(table)];
         setStatus(panel, 'Reading the record…');
         output.textContent = '';
+        button.disabled = true;
         readTable(table, 'sys_id=' + sysId, '', 1).then(function(rows) {
             var record = rows[0];
             if (!record) { setStatus(panel, 'Record not found, or you cannot read it.', true); return; }
@@ -2759,7 +3029,7 @@
             return Promise.all([isScoped(record.sys_scope), scriptModes(scriptTableOf(table), [record]), loadLintConfig()]).then(function(parts) {
                 var scoped = parts[0], mode = parts[1][record.sys_id] || {}, config = parts[2].effective;
                 var results = fields.filter(function(f) { return record[f.field]; }).map(function(f) {
-                    var kind = f.kind === 'server' && table === 'sys_ui_action' && record.client === 'true' && f.field === 'script' ? 'mixed' : f.kind;
+                    var kind = scriptKind(table, f, record.client);
                     var lint = lintScript(record[f.field], { kind: kind, table: scriptTableOf(table), when: record.when, type: record.type, scoped: scoped, ecma: ecmaOf(kind, mode.jsLevel, mode.esLatest), config: config });
                     return { field: f.field, code: record[f.field], lint: lint };
                 });
@@ -2777,14 +3047,15 @@
                     });
                 });
             });
-        }).catch(function(error) { setStatus(panel, 'Could not check the record: ' + error.message, true); });
+        }).catch(function(error) { setStatus(panel, 'Could not check the record: ' + error.message, true); }).then(function() { button.disabled = false; });
     }
 
-    var scopeCache = {};
+    var scopeCache = Object.create(null);
     function isScoped(scopeId) {
         if (!scopeId || scopeId === 'global') return Promise.resolve(false);
-        if (!scopeCache[scopeId]) scopeCache[scopeId] = readTable('sys_scope', 'sys_id=' + scopeId, 'scope', 1).then(function(rows) { return !!(rows[0] && rows[0].scope !== 'global'); }).catch(function() { return false; });
-        return scopeCache[scopeId];
+        return cached(scopeCache, scopeId, function() {
+            return readTable('sys_scope', 'sys_id=' + scopeId, 'scope', 1).then(function(rows) { return !!(rows[0] && rows[0].scope !== 'global'); });
+        }).catch(function() { return false; });
     }
 
     /** Checks the tables and fields named in the code against the instance (cached). */
@@ -2874,31 +3145,31 @@
     }
 
     function sendJson(method, url, body) {
-        return fetch(url, { method: method, credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-UserToken': token() }, body: JSON.stringify(body) }).then(function(response) {
-            return response.json().catch(function() { return {}; }).then(function(json) {
-                if (!response.ok) throw new Error((json && json.error && json.error.message) || ('HTTP ' + response.status));
-                return json.result;
-            });
-        });
+        return fetch(url, { method: method, credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-UserToken': token() }, body: JSON.stringify(body) })
+            .then(readAnswer)
+            .then(function(answer) { return answer.result; });
     }
 
     var lintConfigCache = null;
     /**
      * The settings in force: built-in, then the team's (property, through the app's config
      * endpoint, readable by every user of the app), then the user's own (preference).
-     * @returns {Promise<{ team: object, own: object, ownId: string, effective: object }>}
+     * A part that cannot be read counts as empty, with the reason in `problem`, and is asked for again.
+     * @returns {Promise<{ team: object, own: object, ownId: string, effective: object, problem: string }>}
      */
     function loadLintConfig(force) {
         if (lintConfigCache && !force) return lintConfigCache;
         var userId = currentUserId();
-        var team = getJson('/api/' + APP_SCOPE + '/iau/config').then(function(r) { return cleanLintConfig(r.result && r.result.lintRules); }).catch(function() { return cleanLintConfig({}); });
+        var problem = '';
+        var team = getJson('/api/' + APP_SCOPE + '/iau/config').then(function(r) { return cleanLintConfig(checkAnswer(r.result, { lintRules: {} }).lintRules); }).catch(function(error) { problem = error.message; return cleanLintConfig({}); });
         var own = readTable('sys_user_preference', 'name=' + LINT_PREFERENCE + '^user=' + (userId || 'javascript:gs.getUserID()'), 'sys_id,value', 1).then(function(rows) {
             var parsed;
             try { parsed = rows[0] ? JSON.parse(rows[0].value) : {}; } catch (e) { parsed = {}; }
             return { config: cleanLintConfig(parsed), id: rows[0] ? rows[0].sys_id : '' };
-        }).catch(function() { return { config: cleanLintConfig({}), id: '' }; });
+        }).catch(function(error) { problem = error.message; return { config: cleanLintConfig({}), id: '' }; });
         lintConfigCache = Promise.all([team, own]).then(function(parts) {
-            return { team: parts[0], own: parts[1].config, ownId: parts[1].id, effective: mergeLintConfig(parts[0], parts[1].config) };
+            if (problem) lintConfigCache = null;
+            return { team: parts[0], own: parts[1].config, ownId: parts[1].id, effective: mergeLintConfig(parts[0], parts[1].config), problem: problem };
         });
         return lintConfigCache;
     }
@@ -2937,15 +3208,19 @@
         return null;
     }
 
-    var jsLevelCache = {};
+    var jsLevelCache = Object.create(null);
     /** The JavaScript mode of applications: { scope sys_id: js_level }. Global apps use ES5 Standards. */
     function scopeJsLevels(scopeIds) {
         var wanted = scopeIds.filter(function(id, i) { return id && scopeIds.indexOf(id) === i && jsLevelCache[id] === undefined; });
         var job = wanted.length ? readTable('sys_scope', 'sys_idIN' + wanted.join(','), 'sys_id,js_level', wanted.length).then(function(rows) {
             wanted.forEach(function(id) { jsLevelCache[id] = id === 'global' ? 'helsinki_es5' : ''; });
             rows.forEach(function(r) { jsLevelCache[r.sys_id] = r.sys_id === 'global' ? (r.js_level === 'es_latest' ? 'helsinki_es5' : r.js_level || 'helsinki_es5') : r.js_level || ''; });
-        }).catch(function() { wanted.forEach(function(id) { jsLevelCache[id] = id === 'global' ? 'helsinki_es5' : ''; }); }) : Promise.resolve();
-        return job.then(function() { return jsLevelCache; });
+        }).catch(function() { /* not kept, so the next check asks again; unknown until then */ }) : Promise.resolve();
+        return job.then(function() {
+            var levels = {};
+            scopeIds.forEach(function(id) { if (id) levels[id] = jsLevelCache[id] !== undefined ? jsLevelCache[id] : id === 'global' ? 'helsinki_es5' : ''; });
+            return levels;
+        });
     }
 
     /** Each script's ES12 switch: { sys_id: true|false } for the records that have one. */
@@ -2985,6 +3260,8 @@
         panel.appendChild(statusLine('Reading the settings…'));
         panel.appendChild(output);
         loadLintConfig(true).then(function(loaded) {
+            // Saving on top of settings that were not read would replace them.
+            if (loaded.problem) throw new Error(loaded.problem);
             drawRules(panel, output, loaded);
         }).catch(function(error) { setStatus(panel, 'Could not read the settings: ' + error.message, true); });
     }
@@ -3040,7 +3317,7 @@
             styleField('maxLen', 'Longest line (0: no limit)', h('input', { type: 'number', min: '0', max: '400' })),
             styleField('maxDepth', 'Deepest nesting (0: no limit)', h('input', { type: 'number', min: '0', max: '20' })),
             styleField('maxFunctionLines', 'Longest function, in lines (0: no limit)', h('input', { type: 'number', min: '0', max: '1000' })),
-            styleField('maxEmptyLines', 'Empty lines in a row', h('input', { type: 'number', min: '1', max: '10' })),
+            styleField('maxEmptyLines', 'Empty lines in a row', h('input', { type: 'number', min: '0', max: '10' })),
             styleField('quotes', 'Quotes (rule "Quotes")', h('select', {}, h('option', { value: 'any' }, 'Any'), h('option', { value: 'single' }, 'Single \''), h('option', { value: 'double' }, 'Double "')))));
 
         // The rules, by category.
@@ -3175,6 +3452,9 @@
 
     var LINT_LIMIT_PER_TABLE = 400;
 
+    /** Said with every result that is not the whole one, or ''. */
+    function couldNotRead(names) { return names.length ? ' Could not read: ' + names.join(', ') + '.' : ''; }
+
     /** Lints every script of an application, table by table. */
     function lintScope(panel, output, scopeText, days, button) {
         output.textContent = '';
@@ -3215,14 +3495,14 @@
                                 return;
                             }
                             scripts++;
-                            var kind = f.kind === 'server' && t.table === 'sys_ui_action' && row.client === 'true' && f.field === 'script' ? 'mixed' : f.kind;
+                            var kind = scriptKind(t.table, f, row.client);
                             var lint = lintScript(code, { kind: kind, table: t.table, when: row.when, type: row.type, scoped: !isGlobal, ecma: ecmaOf(kind, mode.jsLevel, mode.esLatest), config: read.config });
                             results.push({ table: t.table, label: spec.label, sys_id: row.sys_id, name: row[spec.name] || row.sys_id, field: f.field, code: code, lint: lint, updated: row.sys_updated_on, by: row.sys_updated_by });
                         });
                     });
                 });
                 return checkReferences(results).then(function() {
-                    drawScopeResults(panel, output, scope, results, scripts, capped, isGlobal, days, libraries);
+                    drawScopeResults(panel, output, scope, results, scripts, { capped: capped, unreadable: byTable.filter(function(t) { return t.unreadable; }).map(function(t) { return SCRIPT_TABLES[t.table].label; }) }, isGlobal, days, libraries);
                 });
             });
         }).catch(function(error) {
@@ -3230,7 +3510,8 @@
         }).then(function() { button.disabled = false; });
     }
 
-    function drawScopeResults(panel, output, scope, results, scripts, capped, isGlobal, days, libraries) {
+    /** @param {{ capped: string[], unreadable: string[] }} missing What was read in part, and not at all. */
+    function drawScopeResults(panel, output, scope, results, scripts, missing, isGlobal, days, libraries) {
         var withFindings = results.filter(function(r) { return r.lint.findings.length; });
         var counts = { error: 0, warning: 0, info: 0 };
         var byRule = {};
@@ -3247,14 +3528,14 @@
         });
         setStatus(panel, scope.name + ' (' + scope.scope + '): ' + scripts + ' script' + (scripts === 1 ? '' : 's') + ' checked'
             + (days ? ', changed in the last ' + days + ' days' + (isGlobal ? ' (global: a period is always used)' : '') : '')
-            + (capped.length ? '; only the newest ' + LINT_LIMIT_PER_TABLE + ' of: ' + capped.join(', ') : '')
-            + (libraries.length ? '. Left out: ' + libraries.slice(0, 5).join(', ') + (libraries.length > 5 ? '…' : '') : '') + '.');
+            + (missing.capped.length ? '; only the newest ' + LINT_LIMIT_PER_TABLE + ' of: ' + missing.capped.join(', ') : '')
+            + (libraries.length ? '. Left out: ' + libraries.slice(0, 5).join(', ') + (libraries.length > 5 ? '…' : '') : '') + '.' + couldNotRead(missing.unreadable), missing.unreadable.length > 0);
         output.appendChild(h('div', { class: 'iau-d-chips' },
             h('span', { class: 'iau-d-chip' }, 'Errors: ' + counts.error),
             h('span', { class: 'iau-d-chip' }, 'Warnings: ' + counts.warning),
             h('span', { class: 'iau-d-chip' }, 'Suggestions: ' + counts.info)));
         if (!withFindings.length) {
-            output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, scripts ? 'No findings.' : 'No scripts found.'));
+            output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, missing.unreadable.length ? 'Not complete: ' + (scripts ? 'no findings in what could be read.' : 'no scripts in what could be read.') : scripts ? 'No findings.' : 'No scripts found.'));
             return;
         }
         var rules = Object.keys(byRule).sort(function(a, b) { return SEVERITY_ORDER[ruleLevel[a]] - SEVERITY_ORDER[ruleLevel[b]] || byRule[b] - byRule[a]; });
@@ -3751,6 +4032,7 @@
             run: function() {
                 var query = 'update_set.is_default=true^sys_created_on>=javascript:gs.daysAgoStart(30)';
                 return getJson(tableUrl('sys_update_xml', query, 'sys_id', 1)).then(function(r) {
+                    checkAnswer(r.result, [{}]);
                     return { items: r.total ? [{ label: r.total + ' change' + (r.total === 1 ? '' : 's') + ' in the last 30 days', href: listLink('sys_update_xml', query + '^ORDERBYDESCsys_created_on') }] : [] };
                 });
             }
@@ -3776,7 +4058,7 @@
             var fields = ['sys_id', spec.name, 'sys_scope', 'sys_updated_on', 'sys_updated_by'].concat(spec.fields.map(function(f) { return f.field; })).concat(spec.extra ? spec.extra.split(',') : []);
             return readTable(table, 'sys_updated_on>=javascript:gs.daysAgoStart(90)' + ctx.own + '^ORDERBYDESCsys_updated_on', fields.join(','), 200)
                 .then(function(rows) { return scriptModes(table, rows).then(function(modes) { return { table: table, rows: rows, modes: modes }; }); })
-                .catch(function() { return { table: table, rows: [], modes: {} }; });
+                .catch(function() { return { table: table, rows: [], modes: {}, unreadable: true }; });
         }).concat([loadLintConfig()])).then(function(parts) {
             var config = parts.pop().effective;
             var items = [];
@@ -3787,7 +4069,7 @@
                     var byRule = {};
                     spec.fields.forEach(function(f) {
                         if (!row[f.field] || leftOutReason(t.table, row[f.field])) return;
-                        var kind = f.kind === 'server' && t.table === 'sys_ui_action' && row.client === 'true' && f.field === 'script' ? 'mixed' : f.kind;
+                        var kind = scriptKind(t.table, f, row.client);
                         var lines = String(row[f.field]).split('\n');
                         lintScript(row[f.field], { kind: kind, table: t.table, when: row.when, type: row.type, scoped: row.sys_scope && row.sys_scope !== 'global', ecma: ecmaOf(kind, mode.jsLevel, mode.esLatest), config: config }).findings.forEach(function(finding) {
                             var entry = byRule[finding.rule] = byRule[finding.rule] || { finding: finding, field: f.field, lines: [], code: (lines[finding.line - 1] || '').trim() };
@@ -3812,7 +4094,10 @@
                     });
                 });
             });
-            return { items: items.sort(function(a, b) { return LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level); }) };
+            return {
+                items: items.sort(function(a, b) { return LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level); }),
+                unreadable: parts.filter(function(t) { return t.unreadable; }).map(function(t) { return SCRIPT_TABLES[t.table].label; })
+            };
         });
     }
 
@@ -3844,7 +4129,7 @@
                 if (found.some(function(ok) { return ok !== true; })) return { check: check, skipped: 'not available on this instance' };
                 return check.run(ctx).then(function(result) { return { check: check, result: result }; });
             }).catch(function(error) {
-                return { check: check, skipped: error.message };
+                return { check: check, skipped: error.message, failed: true };
             }).then(function(r) {
                 done++;
                 setStatus(panel, 'Checking… ' + done + ' of ' + PRACTICE_CHECKS.length);
@@ -3865,20 +4150,24 @@
         var found = results.filter(function(r) { return r.result && r.result.items.length; });
         found.forEach(function(r) { r.result.items.forEach(function(item) { counts[item.level || r.check.level]++; }); });
         var skipped = results.filter(function(r) { return r.skipped; });
+        var unreadable = results.reduce(function(names, r) { return names.concat((r.result && r.result.unreadable) || []); }, []);
+        var isPartial = function(r) { return r.failed || (r.result && (r.result.unreadable || []).length > 0); };
         setStatus(panel, results.length - skipped.length + ' checks run on ' + (who === 'all' ? 'every record' : 'your records') + ': ' + found.length + ' with something to look at.'
-            + (skipped.length ? ' Not run: ' + skipped.map(function(r) { return r.check.title + ' (' + r.skipped + ')'; }).join('; ') + '.' : ''));
+            + (skipped.length ? ' Not run: ' + skipped.map(function(r) { return r.check.title + ' (' + r.skipped + ')'; }).join('; ') + '.' : '') + couldNotRead(unreadable), unreadable.length > 0 || results.some(isPartial));
         output.appendChild(h('div', { class: 'iau-d-chips' }, LEVELS.map(function(l) {
             return h('span', { class: 'iau-d-chip', 'data-iau-d-level': l }, LEVEL_LABEL[l] + ': ' + counts[l]);
         })));
         PRACTICE_AREAS.forEach(function(area) {
-            var inArea = results.filter(function(r) { return r.check.area === area.id && !r.skipped; });
-            if (!inArea.length) return;
+            var all = results.filter(function(r) { return r.check.area === area.id; });
+            var inArea = all.filter(function(r) { return !r.skipped; });
+            var partial = all.some(isPartial);
+            if (!inArea.length && !partial) return;
             var withItems = inArea.filter(function(r) { return r.result.items.length; });
-            output.appendChild(h('h2', { class: 'iau-d-section', 'data-iau-d-area': area.id }, area.label + (withItems.length ? '' : ' · nothing found')));
+            output.appendChild(h('h2', { class: 'iau-d-section', 'data-iau-d-area': area.id }, area.label + (partial ? ' · not complete' : withItems.length ? '' : ' · nothing found')));
             withItems.forEach(function(r) { output.appendChild(practiceCard(r.check, r.result)); });
             inArea.filter(function(r) { return r.result.note; }).forEach(function(r) { output.appendChild(h('div', { class: 'iau-d-note' }, r.result.note)); });
-            var clean = inArea.filter(function(r) { return !r.result.items.length; }).map(function(r) { return r.check.title; });
-            if (clean.length && withItems.length) output.appendChild(h('div', { class: 'iau-d-note' }, 'Nothing found: ' + clean.join('; ') + '.'));
+            var clean = inArea.filter(function(r) { return !r.result.items.length && !isPartial(r); }).map(function(r) { return r.check.title; });
+            if (clean.length && (withItems.length || partial)) output.appendChild(h('div', { class: 'iau-d-note' }, 'Nothing found: ' + clean.join('; ') + '.'));
         });
     }
 
@@ -4135,9 +4424,8 @@
         var definition = uses.filter(function(u) { return u.table === 'sys_dictionary'; });
         setStatus(panel, table + '.' + field + (tables.length > 1 ? ' (with ' + tables.slice(1).join(', ') + ')' : '') + ': ' + uses.length + ' place' + (uses.length === 1 ? '' : 's')
             + (definition.length ? '' : '. No such field in the dictionary of these tables')
-            + (unreadable.length ? '. Could not read: ' + unreadable.join(', ') : '')
-            + (capped.length ? '. Only the first ' + WHO_LIMIT + ' of: ' + capped.join(', ') : '') + '. Flows are not searched.', !definition.length);
-        if (!uses.length) { output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, 'Nothing found.')); return; }
+            + (capped.length ? '. Only the first ' + WHO_LIMIT + ' of: ' + capped.join(', ') : '') + '. Flows are not searched.' + couldNotRead(unreadable), !definition.length || unreadable.length > 0);
+        if (!uses.length) { output.appendChild(h('div', { class: 'iau-d-empty', 'data-iau-d-empty': '' }, unreadable.length ? 'Not complete: nothing found in what could be read.' : 'Nothing found.')); return; }
         USE_ORDER.forEach(function(kind) {
             var list = uses.filter(function(u) { return u.use === kind; });
             if (!list.length) return;
@@ -4188,8 +4476,10 @@
         durationSeconds: durationSeconds,
         PRACTICE_CHECKS: PRACTICE_CHECKS,
         checkCode: checkCode,
+        scriptTableOf: scriptTableOf,
+        scriptKind: scriptKind,
         /** Shared with the Releases page (iau_releases.js), so both look and work alike. */
-        ui: { h: h, link: link, recordLink: recordLink, getJson: getJson, sendJson: sendJson, readTable: readTable, paletteTheme: paletteTheme, STYLE: STYLE },
+        ui: { h: h, link: link, recordLink: recordLink, checkAnswer: checkAnswer, getJson: getJson, sendJson: sendJson, readTable: readTable, paletteTheme: paletteTheme, STYLE: STYLE },
         startPage: startPage
     };
 });

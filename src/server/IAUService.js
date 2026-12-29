@@ -23,11 +23,11 @@ IAUService.PROPERTY = {
     SYSID_EXTRA_TABLES: 'x_iau_app.sysid_search.extra_tables',
     LINT_RULES: 'x_iau_app.lint_rules'
 };
-/** Every script-runner run is written to the system log (syslog) with this prefix. */
+/** Every script-runner run is written to the application log with this prefix. */
 IAUService.SCRIPT_RUN_LOG_PREFIX = '[Instance Admin Utilities] Script run';
-/** Longest script text copied into the log entry. */
-IAUService.SCRIPT_LOG_LENGTH = 8000;
-IAUService.LIMITS = { commandName: 30, title: 80, query: 1000, hint: 40, script: 60000, updateSetRecords: 100, acls: 200 };
+IAUService.LIMITS = { commandName: 30, title: 80, query: 1000, hint: 40, script: 60000, updateSetRecords: 100, acls: 200, scanMs: 10000, scanTables: 10000 };
+/** Base tables the deep search leaves out: views, text search indexes and rollback data. */
+IAUService.SCAN_SKIP = /^(v_|ts_|sys_rollback)/;
 /** Operations the access check knows. */
 IAUService.ACCESS_OPERATIONS = ['read', 'write', 'create', 'delete'];
 /**
@@ -42,7 +42,7 @@ IAUService.SYS_ID_PATTERN = /^[0-9a-f]{32}$/i;
 IAUService.SYSID_TABLES = [
     'task', 'cmdb_ci', 'sys_user', 'sys_user_group', 'sys_user_role', 'sys_user_grmember', 'sys_user_has_role',
     'sys_user_preference', 'sys_attachment', 'sys_journal_field', 'sys_email', 'sys_update_set', 'sys_update_xml',
-    'sys_update_version', 'sys_remote_update_set', 'sysapproval_approver', 'sc_item_option', 'sc_cart_item',
+    'sys_remote_update_set', 'sysapproval_approver', 'sc_item_option', 'sc_cart_item',
     'kb_knowledge', 'alm_asset', 'ast_contract', 'cmn_location', 'cmn_department', 'core_company', 'cmn_schedule',
     'sys_flow_context', 'sys_import_set', 'sys_import_set_run', 'ecc_queue', 'sys_trigger', 'sys_choice',
     'sys_dictionary', 'sys_documentation', 'sys_ui_message', 'sys_audit_delete', 'sys_atf_test_result'
@@ -81,6 +81,7 @@ IAUService.prototype = {
             sharedCommandErrors: result.errors,
             scriptRunnerEnabled: this.isScriptRunnerEnabled(),
             hasPowerRole: this.hasPowerAccess(),
+            impersonating: this._isImpersonating(),
             updateSetHelper: this.hasUpdateSetHelper(),
             platformBuild: this.getPlatformBuild(),
             lintRules: this.getLintRules(),
@@ -92,6 +93,16 @@ IAUService.prototype = {
                 auditor: gs.hasRole(IAUService.SCOPE + '.auditor')
             }
         };
+    },
+
+    /** @returns {boolean|null} null when ServiceNow does not say. */
+    _isImpersonating: function() {
+        try {
+            const answer = String(gs.getSession().isImpersonating());
+            return answer === 'true' ? true : answer === 'false' ? false : null;
+        } catch (e) {
+            return null;
+        }
     },
 
     /**
@@ -174,12 +185,12 @@ IAUService.prototype = {
             const item = items[i];
             const prefix = 'Item ' + (i + 1) + ': ';
             if (!item || typeof item !== 'object') { errors.push(prefix + 'must be an object.'); continue; }
-            if (!commandPattern.test(item.cmd || '')) { errors.push(prefix + '"cmd" is required (letters, digits, . _ -, max ' + limits.commandName + ').'); continue; }
+            if (typeof item.cmd !== 'string' || !commandPattern.test(item.cmd)) { errors.push(prefix + '"cmd" is required (letters, digits, . _ -, max ' + limits.commandName + ').'); continue; }
             const hasUrl = typeof item.url === 'string' && item.url.length > 0;
             const hasTable = typeof item.table === 'string' && item.table.length > 0;
             if (hasUrl === hasTable) { errors.push(prefix + 'provide either "url" or "table" (not both).'); continue; }
-            if (hasUrl && (!/^\/[^/\\]/.test(item.url) || /^\/+(javascript|data):/i.test(item.url))) {
-                errors.push(prefix + '"url" must be a relative path starting with a single "/".');
+            if (hasUrl && !this._isSafeRelativeUrl(item.url)) {
+                errors.push(prefix + '"url" must be a relative path on this instance, starting with a single "/" and not followed by another address, without "\\" or line breaks.');
                 continue;
             }
             if (hasTable && !/^[a-z0-9_]+$/i.test(item.table)) { errors.push(prefix + '"table" is not a valid table name.'); continue; }
@@ -187,7 +198,7 @@ IAUService.prototype = {
                 errors.push(prefix + '"query" must be a string under ' + limits.query + ' characters.');
                 continue;
             }
-            const command = { cmd: String(item.cmd).toLowerCase(), title: String(item.title || item.cmd).substring(0, limits.title) };
+            const command = { cmd: item.cmd.toLowerCase(), title: String(item.title || item.cmd).substring(0, limits.title) };
             if (hasUrl) command.url = item.url;
             if (hasTable) command.table = item.table;
             if (item.query) command.query = item.query;
@@ -199,16 +210,39 @@ IAUService.prototype = {
     },
 
     /**
+     * The rule of isSafeRelativeUrl() in the UI Script. There is no URL parser here, so "." and ".."
+     * are resolved as a browser does it: "/.//other.site" would end as "//other.site".
+     * The palette hands the URL to the classic frame without its first "/", so what follows that
+     * may not be an address of its own, such as "https://other.site" or "javascript:...".
+     */
+    _isSafeRelativeUrl: function(url) {
+        // eslint-disable-next-line no-control-regex -- control characters are what this refuses
+        if (!/^\/(?!\/)/.test(url) || /[\u0000-\u001f\u007f\\]/.test(url)) return false;
+        const ownAddress = /^(?:[a-z][a-z0-9+.-]*:|[\s/])/i;
+        if (ownAddress.test(url.substring(1))) return false;
+        const path = [];
+        url.split(/[?#]/)[0].split('/').slice(1).forEach(function(part, i, all) {
+            const name = part.replace(/%2e/gi, '.');
+            if (name === '..') path.pop();
+            else if (name !== '.') path.push(part);
+            if ((name === '.' || name === '..') && i === all.length - 1) path.push('');
+        });
+        return !ownAddress.test(path.join('/'));
+    },
+
+    /**
      * Finds the record a sys_id belongs to. Uses GlideRecordSecure, so callers only
      * see records they are allowed to read.
      * @param {string} sysId
      * @param {boolean} deep Also scan every base table (slower).
-     * @returns {{matches: Array<{table: string, tableLabel: string, display: string, source: string}>, searchedTables: number}}
+     * @returns {{matches: Array<{table: string, tableLabel: string, display: string, source: string}>, searchedTables: number, incomplete: boolean}}
+     *        incomplete: the deep search stopped at its time limit before the last table.
      */
     findSysId: function(sysId, deep) {
         const matches = [];
         let searched = 0;
-        if (!/^[0-9a-f]{32}$/i.test(sysId || '')) return { matches: matches, searchedTables: 0 };
+        let incomplete = false;
+        if (!/^[0-9a-f]{32}$/i.test(sysId || '')) return { matches: matches, searchedTables: 0, incomplete: false };
         const seen = {};
         const self = this;
 
@@ -219,7 +253,8 @@ IAUService.prototype = {
             try {
                 const record = new GlideRecordSecure(table);
                 if (!record.isValid()) return;
-                if (!record.get(sysId)) return;
+                // Some tables have no sys_id of their own (pa_scores_l1): get() then gives any record.
+                if (!record.get(sysId) || String(record.getUniqueValue()).toLowerCase() !== sysId.toLowerCase()) return;
                 const actualTable = record.getValue('sys_class_name') || table;
                 matches.push({
                     table: actualTable,
@@ -233,7 +268,7 @@ IAUService.prototype = {
         }
 
         check('sys_metadata', 'application file');
-        if (matches.length) return { matches: matches, searchedTables: searched };
+        if (matches.length) return { matches: matches, searchedTables: searched, incomplete: incomplete };
 
         const tables = IAUService.SYSID_TABLES.concat(this._extraTables());
         for (let i = 0; i < tables.length && !matches.length; i++) check(tables[i], 'common table');
@@ -242,24 +277,28 @@ IAUService.prototype = {
             const started = new Date().getTime();
             const base = new GlideRecord('sys_db_object');
             base.addNullQuery('super_class');
-            base.addQuery('name', 'NOT LIKE', 'v_%');
-            base.addQuery('name', 'NOT LIKE', 'ts_%');
-            base.addQuery('name', 'NOT LIKE', 'sys_rollback%');
             base.orderBy('name');
-            base.setLimit(4000);
+            base.setLimit(IAUService.LIMITS.scanTables);
             base.query();
-            while (base.next() && !matches.length) {
-                if (new Date().getTime() - started > 15000) break; // time budget
-                check(base.getValue('name'), 'base table scan');
+            let read = 0;
+            while (!matches.length && !incomplete && base.next()) {
+                read++;
+                const name = base.getValue('name');
+                if (!name || IAUService.SCAN_SKIP.test(name)) continue;
+                // Tables closed to other applications: reading them only shows the user an error message.
+                if (base.getValue('read_access') === '0' || base.getValue('caller_access') === '2' || base.getValue('access') === 'package_private') continue;
+                if (new Date().getTime() - started > IAUService.LIMITS.scanMs) incomplete = true;
+                else check(name, 'base table scan');
             }
+            if (!matches.length && read >= IAUService.LIMITS.scanTables) incomplete = true;
         }
-        return { matches: matches, searchedTables: searched };
+        return { matches: matches, searchedTables: searched, incomplete: incomplete };
     },
 
     /**
      * Checks a script-runner request and writes it to the system log before it runs.
-     * The entry (System Logs > All, source x_iau_app) holds the user, the scope and the
-     * script, so no custom table is needed.
+     * The entries (System Logs > All, source x_iau_app) hold the user, the scope and the whole
+     * script, in parts when it is long, so no custom table is needed.
      * @param {string} script
      * @param {string} scopeName "global" or an application scope such as "x_acme_app".
      * @returns {{ok: boolean, status: number, message?: string, scopeSysId?: string}}
@@ -270,8 +309,10 @@ IAUService.prototype = {
         if (!script || typeof script !== 'string') return { ok: false, status: 400, message: 'A script is required.' };
         if (script.length > IAUService.LIMITS.script) return { ok: false, status: 400, message: 'The script is longer than ' + IAUService.LIMITS.script + ' characters.' };
 
+        if (scopeName && typeof scopeName !== 'string') return { ok: false, status: 400, message: 'The scope must be text.' };
         const scope = String(scopeName || 'global');
         let scopeSysId = 'global';
+        if (scope !== 'global' && !IAUService.NAME_PATTERN.test(scope)) return { ok: false, status: 400, message: 'The scope name is not valid.' };
         if (scope !== 'global') {
             const scopeRecord = new GlideRecord('sys_scope');
             scopeRecord.addQuery('scope', scope);
@@ -288,11 +329,48 @@ IAUService.prototype = {
         });
         if (!recorded) return { ok: false, status: 500, message: 'The audit entry could not be written, so the script was not run.' };
 
-        const logged = script.length > IAUService.SCRIPT_LOG_LENGTH
-            ? script.substring(0, IAUService.SCRIPT_LOG_LENGTH) + '\n... (' + (script.length - IAUService.SCRIPT_LOG_LENGTH) + ' more characters)'
-            : script;
-        gs.warn(IAUService.SCRIPT_RUN_LOG_PREFIX + ' by ' + gs.getUserName() + ' in scope ' + scope + ':\n' + logged);
+        if (!this._logScript(script, scope)) return { ok: false, status: 500, message: 'The script could not be written to the log, so it was not run.' };
         return { ok: true, status: 201, scopeSysId: scopeSysId };
+    },
+
+    /**
+     * The whole script in the log, in as many entries as it takes.
+     * @returns {boolean} whether the log has every entry, with the text that was written.
+     */
+    _logScript: function(script, scope) {
+        const run = String(gs.generateGUID());
+        const messages = this._scriptMessages(script, scope, run);
+        messages.forEach(function(message) { gs.warn(message); });
+        const log = new GlideRecord(IAUGovernance.LOG_TABLE);
+        log.addQuery('sys_created_on', '>=', gs.minutesAgoStart(1));
+        log.addQuery('source', IAUService.SCOPE);
+        log.addQuery('message', 'STARTSWITH', IAUService.SCRIPT_RUN_LOG_PREFIX);
+        log.addQuery('message', 'CONTAINS', '(run ' + run + ',');
+        log.query();
+        // Line ends and spaces at the end may be stored differently; everything else must be the same.
+        const plain = function(text) { return String(text).replace(/\r\n?/g, '\n').replace(/\s+$/, ''); };
+        const found = new Set();
+        while (log.next()) found.add(plain(log.getValue('message')));
+        return messages.every(function(message) { return found.has(plain(message)); });
+    },
+
+    /** The log messages of a script: each one, with everything around the text, fits in the log. */
+    _scriptMessages: function(script, scope, run) {
+        const governance = new IAUGovernance();
+        const user = gs.getUserName();
+        const wrap = function(text, part, parts, left) {
+            return IAUService.SCRIPT_RUN_LOG_PREFIX + ' by ' + user + ' in scope ' + scope + ': (run ' + run + ', part ' + part + ' of ' + parts + ')\n'
+                + text + (left ? '\n... (' + left + ' more characters)' : '');
+        };
+        // The room for text is what the longest frame leaves.
+        const room = IAUGovernance.LIMITS.message - wrap('', 999, 999, IAUService.LIMITS.script).length;
+        const texts = [];
+        for (let rest = script; rest; rest = rest.substring(texts[texts.length - 1].length)) texts.push(governance.cut(rest, room));
+        let left = script.length;
+        return texts.map(function(text, i) {
+            left -= text.length;
+            return wrap(text, i + 1, texts.length, left);
+        });
     },
 
     /**
@@ -318,10 +396,11 @@ IAUService.prototype = {
         if (IAUService.ACCESS_OPERATIONS.indexOf(operation) < 0) return { status: 400, message: 'The operation must be one of ' + IAUService.ACCESS_OPERATIONS.join(', ') + '.' };
         if (sysId && !IAUService.SYS_ID_PATTERN.test(sysId)) return { status: 400, message: 'A sys_id has 32 hexadecimal characters.' };
         if (field && !IAUService.NAME_PATTERN.test(field)) return { status: 400, message: 'The field name is not valid.' };
+        // Before anything is said about tables or fields: the answer would tell whether they exist.
+        if (!new GlideRecordSecure('sys_security_acl').canRead()) return { status: 403, message: 'Reading ACLs needs the admin or security_admin role.' };
         const probe = new GlideRecord(table);
         if (!probe.isValid()) return { status: 404, message: 'There is no table ' + table + '.' };
         if (field && !probe.isValidField(field)) return { status: 404, message: table + ' has no field ' + field + '.' };
-        if (!new GlideRecordSecure('sys_security_acl').canRead()) return { status: 403, message: 'Reading ACLs needs the admin or security_admin role.' };
 
         const user = this._accessUser(String(input.user || ''));
         if (!user) return { status: 404, message: 'No user ' + input.user + ' that you may read.' };
@@ -344,6 +423,11 @@ IAUService.prototype = {
         }
         const order = recordNames.concat(fieldNames);
         const acls = this._acls(order, operation);
+        const cut = acls.length > IAUService.LIMITS.acls;
+        if (cut) acls.pop();
+        const notes = [];
+        if (cut) notes.push('More than ' + IAUService.LIMITS.acls + ' ACLs match. Only ' + IAUService.LIMITS.acls + ' were read, so the result can be wrong.');
+        if (operation === 'read') notes.push('ACLs for queries (query_match and query_range) are not checked here. They can refuse a filter or a sort on a field that may be read.');
         // Record ACLs first, then field ACLs, each from the most specific name; deny-unless first.
         acls.sort(function(a, b) {
             return (order.indexOf(a.name) - order.indexOf(b.name)) || ((a.decision === 'deny' ? 0 : 1) - (b.decision === 'deny' ? 0 : 1)) || (a.name < b.name ? -1 : 1);
@@ -365,6 +449,8 @@ IAUService.prototype = {
             record: this._decide(acls, recordNames),
             field_level: field ? this._decide(acls, fieldNames) : null,
             acls: acls,
+            aclsCut: cut,
+            notes: notes,
             queryRules: this._queryRules(tables),
             actual: null
         };
@@ -381,11 +467,11 @@ IAUService.prototype = {
      */
     addToUpdateSet: function(table, sysIds) {
         if (!this.hasPowerAccess() || !gs.hasRole('admin')) return { status: 403, message: 'Adding records to an update set needs the admin and ' + IAUService.POWER_ROLE + ' roles.' };
-        if (!IAUService.NAME_PATTERN.test(String(table || ''))) return { status: 400, message: 'A table name is required.' };
+        if (typeof table !== 'string' || !IAUService.NAME_PATTERN.test(table)) return { status: 400, message: 'A table name is required.' };
         if (!Array.isArray(sysIds) || !sysIds.length) return { status: 400, message: 'At least one sys_id is required.' };
         if (sysIds.length > IAUService.LIMITS.updateSetRecords) return { status: 400, message: 'At most ' + IAUService.LIMITS.updateSetRecords + ' records at a time.' };
         for (let i = 0; i < sysIds.length; i++) {
-            if (!IAUService.SYS_ID_PATTERN.test(String(sysIds[i]))) return { status: 400, message: '"' + sysIds[i] + '" is not a sys_id.' };
+            if (typeof sysIds[i] !== 'string' || !IAUService.SYS_ID_PATTERN.test(sysIds[i])) return { status: 400, message: 'Item ' + (i + 1) + ' is not a sys_id.' };
         }
         const helper = this._updateSetHelper();
         if (!helper) {
@@ -443,7 +529,8 @@ IAUService.prototype = {
         acl.addQuery('operation.name', operation);
         acl.addQuery('type.name', 'record');
         acl.addActiveQuery();
-        acl.setLimit(IAUService.LIMITS.acls);
+        // One more than is used, to know that there are more.
+        acl.setLimit(IAUService.LIMITS.acls + 1);
         acl.query();
         const hasDecision = acl.isValidField('decision_type');
         const hasAppliesTo = acl.isValidField('applies_to');

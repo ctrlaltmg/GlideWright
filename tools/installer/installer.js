@@ -22,6 +22,7 @@ const path = require('path');
 const { chooseScope, testPlan, APP_NAME } = require('./plan');
 const core = require('../lib/retarget-core');
 const { appIds, DEFAULT_SCOPE } = require('../lib/project');
+const { instanceOrigin } = require('../lib/safe');
 
 const pkg = require('../../package.json');
 
@@ -90,7 +91,10 @@ async function run({ instance, ui, project, state }, options = {}) {
 
     /* 7. Global loader */
     const helper = decision.scope + '_UpdateSets';
-    if (await confirm('Create or update the global loader ' + loader + ' (a Global UI Script) and the helper ' + helper + ' (a Global Script Include for update sets and releases) in the global scope? Without the loader the palette does not load.', true)) {
+    const withLoader = await confirm('Create or update the global loader ' + loader + ' (a Global UI Script) and the helper ' + helper + ' (a Global Script Include for update sets and releases) in the global scope? Without the loader the palette does not load.', true);
+    // Without it, the loader of an earlier install still counts for the portals and the checks.
+    const hasLoader = withLoader || (probe.loaders || []).some((found) => found.name === loader && found.active);
+    if (withLoader) {
         const result = instance.installLoader({
             name: loader,
             script: project.loaderSource(built.dir, loader),
@@ -108,7 +112,8 @@ async function run({ instance, ui, project, state }, options = {}) {
     }
 
     /* 8. Portals (optional) */
-    const portals = options.portals === undefined ? await (options.yes ? Promise.resolve(false) : ui.ask('Also load the palette in portals (Service Portal, Employee Center)? It adds the loader to every portal theme.', false)) : options.portals;
+    const portals = !hasLoader ? false : options.portals === undefined ? await (options.yes ? Promise.resolve(false) : ui.ask('Also load the palette in portals (Service Portal, Employee Center)? It adds the loader to every portal theme.', false)) : options.portals;
+    if (!hasLoader && options.portals) ui.say('! Skipped the portals: they need the global loader.');
     if (portals) {
         const result = instance.loadInPortals({ loader });
         step('Portals', result.themes + ' theme' + (result.themes === 1 ? '' : 's') + (result.added ? ', ' + result.added + ' added' : ', already loaded'));
@@ -119,11 +124,11 @@ async function run({ instance, ui, project, state }, options = {}) {
     const verified = instance.verify({
         scope: decision.scope,
         version: pkg.version,
-        loader,
-        helper,
+        loader: hasLoader ? loader : null,
+        helper: withLoader ? helper : null,
         suite: pkg.servicenow.suite,
         tests: expectedTests,
-        scripts: [decision.scope + '.iau_command_palette', decision.scope + '.iau_docs_content', decision.scope + '.iau_diagnostics', decision.scope + '.iau_releases']
+        scripts: [decision.scope + '.iau_command_palette', decision.scope + '.iau_docs_content', decision.scope + '.iau_acorn', decision.scope + '.iau_diagnostics', decision.scope + '.iau_releases']
     });
     const failed = verified.checks.filter((check) => !check.ok);
     for (const check of verified.checks) ui.say((check.ok ? '  ✓ ' : '  ✗ ') + check.name + (check.detail && !check.ok ? ' (' + check.detail + ')' : ''));
@@ -132,7 +137,7 @@ async function run({ instance, ui, project, state }, options = {}) {
     step('Checks after the install', verified.checks.length + ' passed');
 
     /* 10. ATF suite */
-    const base = String(verified.url || probe.url || '').replace(/\/$/, '');
+    const base = instanceOrigin(verified.url) || instanceOrigin(probe.url);
     const suiteUrl = base + '/sys_atf_test_suite_list.do?sysparm_query=' + encodeURIComponent('name=' + pkg.servicenow.suite);
     if (options.tests === 'none') {
         ui.say('Skipped the ATF suite (--skip-tests). Run it later: ' + suiteUrl);
@@ -145,9 +150,9 @@ async function run({ instance, ui, project, state }, options = {}) {
             // The browser tests need a Client Test Runner: a browser tab that runs them. A suite started
             // through the CI/CD API is a scheduled run: other runners do not take it, and every test is skipped.
             const runner = base + '/atf_test_runner.do?sysparm_nostack=true&sysparm_scheduled_tests_only=true';
-            ui.say('The browser tests need a Client Test Runner. Opening ' + runner + ' (keep that tab open, signed in as an admin).');
-            instance.open(runner);
-            await ui.wait('Press Enter when the Client Test Runner shows "Waiting for a test to run"...');
+            const opened = instance.open(runner);
+            ui.say('The browser tests need a Client Test Runner. ' + (opened ? 'Opening ' : 'Open this page of the instance yourself: ') + runner + ' (keep that tab open, signed in as an admin).');
+            await ui.wait('Press Enter when the Client Test Runner shows the connection status "Connected"...');
             ui.say('Running the suite "' + pkg.servicenow.suite + '" (about 20 minutes)...');
             const result = instance.runSuite(pkg.servicenow.suite);
             report.tests = { run: true, ok: result.ok, body: result.body };

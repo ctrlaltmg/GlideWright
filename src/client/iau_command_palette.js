@@ -113,7 +113,7 @@
         maxCommandShortcuts: 20,
         maxPreferenceLength: 4000,
         limits: Object.freeze({ commandName: 30, title: 80, query: 1000, hint: 40 }),
-        /** localStorage keys (per browser, per user). */
+        /** localStorage keys (per browser, per user; the impersonator key is one for the browser). */
         storage: Object.freeze({
             history: (APP_SCOPE + '.history'),
             scripts: (APP_SCOPE + '.scripts'),
@@ -415,7 +415,7 @@
         toolCommand('list.click', 'Turn click to copy on or off: a click on a cell copies its text', CATEGORY.LIST, 'cellCopy', { pages: ['classic-list'] }),
         toolCommand('list.sysids', 'Copy the sys_ids of the selected rows (or of every row on the page)', CATEGORY.LIST, 'listSysIds', { pages: ['classic-list'] }),
         toolCommand('list.sysidcol', 'Show or hide a sys_id column on this list (click a sys_id to copy it)', CATEGORY.LIST, 'listWithSysIdColumn', { pages: ['classic-list'] }),
-        toolCommand('list.copy', 'Copy the rows of this list (or the selected rows) as TSV, CSV or Markdown', CATEGORY.LIST, 'copyListCells', { hint: '[csv|md] [labels] [id] [fields]', pages: ['classic-list'] }),
+        toolCommand('list.copy', 'Copy the rows of this list (the selected rows, or with "all" every record of its filter) as TSV, CSV or Markdown', CATEGORY.LIST, 'copyListCells', { hint: '[all] [csv|md] [labels] [id] [fields]', pages: ['classic-list'] }),
         toolCommand('query', 'Edit the encoded query of this list, with its meaning in words (or explain a query you type)', CATEGORY.LIST, 'queryEditor', { hint: '[encoded query]' }),
         toolCommand('list.count', 'Count the records that match this list\'s filter', CATEGORY.LIST, 'listCount', { pages: ['classic-list'] }),
 
@@ -461,7 +461,8 @@
         toolCommand('diff', 'Compare this record with its earlier versions, field by field', CATEGORY.CURRENT_RECORD, 'compareVersions', { pages: ['record'] }),
         toolCommand('imp', 'Impersonate a user', CATEGORY.TOOLS, 'impersonate', { hint: '[name]', role: 'power' }),
         toolCommand('imp.group', 'Impersonate a member of a group', CATEGORY.TOOLS, 'impersonateGroupMember', { hint: '[group]', role: 'power' }),
-        toolCommand('unimp', 'End impersonation', CATEGORY.TOOLS, 'endImpersonation', { role: 'power' }),
+        // No role: the user acted as rarely has the power role, and this only goes back to who started it.
+        toolCommand('unimp', 'End impersonation', CATEGORY.TOOLS, 'endImpersonation'),
         toolCommand('script', 'Run a background script', CATEGORY.TOOLS, 'scriptRunner', { role: 'power' }),
         toolCommand('field.info', 'Field details on the current form (also: double-click a label)', CATEGORY.TOOLS, 'fieldInfo', { hint: '<field>', minArgs: 1, pages: ['form'] }),
         toolCommand('field.who', 'Everything that sets, controls or reads a field: business rules, client scripts, UI and data policies, ACLs, imports...', CATEGORY.TOOLS, 'openDiagnostics', { diagnostics: 'field', hint: '<[table.]field>', minArgs: 1 }),
@@ -492,13 +493,15 @@
         /** Choices with more than two values: colors and the palette shortcut. */
         choices: { theme: 'instance', shortcut: 'slash', labelColor: 'blue', labelText: '' },
         /** Values returned by GET {restBase}/config. */
-        server: { loaded: false, scriptRunnerEnabled: false, hasPowerRole: false, updateSetHelper: null, platformBuild: '', policy: { regulated: false, disabledCommands: [] }, roles: {} },
+        server: { loaded: false, scriptRunnerEnabled: false, hasPowerRole: false, updateSetHelper: null, impersonating: null, version: '', platformBuild: '', policy: { regulated: false, disabledCommands: [] }, roles: {} },
         /** The current application's sys_id, once the header or the palette read it (for "-s"). */
         currentScopeId: '',
         /** The last warnings the app logged (for "report"); messages only, no details. */
         warnings: [],
         /** Keeps the instance label in front of the tab title. */
         instanceTitleObserver: null,
+        /** The label in front of the tab title: the one wanted and the one the app put there. */
+        titlePrefix: { wanted: '', shown: '' },
         /** Undo functions for every decoration applied to the page. */
         decorationUndo: [],
         decorationsActive: false,
@@ -514,8 +517,10 @@
         /** Technical names on portal forms: the fields changed, so they can be restored. */
         portalNames: { active: false, override: null, timer: 0, fields: [], labels: new Set() },
         uiActionLinks: { timer: 0 },
-        /** @type {Map<string, string|null>} action sys_id -> its table */
+        /** @type {Map<string, string>} action sys_id -> its table */
         uiActionTables: new Map(),
+        /** @type {Map<string, Promise<void>>} action sys_id -> the request that reads its table */
+        uiActionTableRequests: new Map(),
         workspaceLinksBound: false,
         /** The double-click for portal field details is bound once. */
         portalFieldInfoBound: false,
@@ -527,7 +532,7 @@
         /** True while the settings record a new palette shortcut. */
         recordingShortcut: false,
         /** Scope and update set in the header (top window only). */
-        header: { data: null, loading: null, loadedAt: 0, timer: 0, reloadQueued: false },
+        header: { data: null, loading: null, loadedAt: 0, timer: 0, reloadQueued: false, warned: false, element: null },
         /** Set after a 401: no more requests from this page. */
         sessionEnded: false
     };
@@ -554,7 +559,7 @@
     function endSession() {
         if (state.sessionEnded) return;
         state.sessionEnded = true;
-        window.clearInterval(state.header.timer);
+        stopTicker(state.header.timer);
         state.header.timer = 0;
     }
 
@@ -614,9 +619,31 @@
     }
 
     /** @returns {string} The CSRF token for same-origin REST calls. */
-    const sessionToken = () => window.g_ck ?? window.top?.g_ck ?? '';
+    function sessionToken() {
+        if (window.g_ck) return window.g_ck;
+        try {
+            return window.top.g_ck ?? '';
+        } catch {
+            return ''; // the instance is shown in a frame of another site
+        }
+    }
 
     /* ---------- Page context ---------- */
+
+    /** The iframes of the classic shell: window.frames leaves out those inside a shadow root. */
+    const FRAME_SCAN_MS = 1000;
+    const shellFrames = { at: 0, elements: [] };
+    function classicShellFrames() {
+        if (!isClassicShell()) return [];
+        const { at, elements } = shellFrames;
+        // form.log asks several times a second: the page is searched at most once a second.
+        if (Date.now() - at > FRAME_SCAN_MS || elements.some((element) => !element.isConnected)) {
+            shellFrames.at = Date.now();
+            shellFrames.elements = [];
+            forEachDeep(document, (element) => { if (element.tagName === 'IFRAME') shellFrames.elements.push(element); });
+        }
+        return shellFrames.elements.map((element) => element.contentWindow).filter(Boolean);
+    }
 
     /**
      * Same-origin windows that may hold the classic form or list:
@@ -624,14 +651,23 @@
      * @returns {Window[]}
      */
     function candidateWindows() {
+        const frames = Array.from({ length: window.frames.length }, (_, index) => window.frames[index]);
         const windows = [window];
-        for (let index = 0; index < window.frames.length; index++) {
+        for (const frame of new Set([...frames, ...classicShellFrames()])) {
             try {
-                const frame = window.frames[index];
                 if (frame.location.origin === window.location.origin) windows.push(frame);
             } catch { /* cross-origin frame */ }
         }
         return windows;
+    }
+
+    /** A new form can already have the sys_id its record will get: it is no record yet. */
+    function isNewRecordForm(form) {
+        try {
+            return typeof form.isNewRecord === 'function' && form.isNewRecord() === true;
+        } catch {
+            return false;
+        }
     }
 
     /**
@@ -683,7 +719,7 @@
                 if (form && typeof form.getTableName === 'function' && form.getTableName()) {
                     context.table = form.getTableName();
                     const id = typeof form.getUniqueValue === 'function' ? form.getUniqueValue() : '';
-                    context.sys_id = id && id !== '-1' ? id : '';
+                    context.sys_id = id && id !== '-1' && !isNewRecordForm(form) ? id : '';
                     context.url = win.location.pathname + win.location.search;
                     context.kind = 'classic-form';
                     context.hasForm = true;
@@ -793,8 +829,11 @@
         return parsed?.result ?? parsed;
     }
 
-    /** Table API helper returning an array of records (display values unless raw). */
-    function queryTable(table, query, fields, limit = 20, raw = false) {
+    /** An answer that should be a list. Some releases answer {"result":null} where there is none. */
+    const asList = (answer) => (Array.isArray(answer) ? answer : []);
+
+    /** Table API helper: always an array of records (display values unless raw). */
+    async function queryTable(table, query, fields, limit = 20, raw = false) {
         const params = new URLSearchParams({
             sysparm_query: query,
             sysparm_fields: fields,
@@ -802,7 +841,7 @@
             sysparm_display_value: raw ? 'false' : 'true',
             sysparm_exclude_reference_link: 'true'
         });
-        return requestJson(('/api/now/table/' + table + '?' + params));
+        return asList(await requestJson(('/api/now/table/' + table + '?' + params)));
     }
 
     async function findPreferenceRecord(name) {
@@ -883,8 +922,8 @@
             sysparm_limit: '40',
             sysparm_query: ('user=' + (currentUserSysId() ?? QUERY.CURRENT_USER) + '^nameIN' + names.join(','))
         });
-        const rows = await requestJson(('/api/now/table/sys_user_preference?' + params));
-        const values = new Map((rows ?? []).map((row) => [row.name, row.value]));
+        const rows = asList(await requestJson(('/api/now/table/sys_user_preference?' + params)));
+        const values = new Map(rows.map((row) => [row.name, row.value]));
         const switches = {};
         for (const [key, name] of Object.entries(SWITCH_PREFERENCES)) switches[key] = switchValue(key, values.get(name));
         for (const [key, { name }] of Object.entries(CHOICE_PREFERENCES)) switches[key] = values.get(name) ?? '';
@@ -937,6 +976,7 @@
      * @param {{ quiet?: boolean }} [options] quiet: a refusal is expected (access check), log nothing.
      */
     async function loadServerConfig({ quiet = false } = {}) {
+        state.server.impersonating = null; // never decided by an old answer
         try {
             const config = await requestJson((CONFIG.restBase + '/config'));
             state.sharedCommands = validateCustomCommands(config.sharedCommands ?? [], CATEGORY.SHARED)
@@ -946,6 +986,8 @@
                 scriptRunnerEnabled: config.scriptRunnerEnabled === true,
                 hasPowerRole: config.hasPowerRole === true,
                 updateSetHelper: config.updateSetHelper === true,
+                impersonating: typeof config.impersonating === 'boolean' ? config.impersonating : null,
+                version: typeof config.version === 'string' ? config.version : '',
                 platformBuild: typeof config.platformBuild === 'string' ? config.platformBuild : '',
                 policy: {
                     regulated: config.policy?.regulated === true,
@@ -953,10 +995,19 @@
                 },
                 roles: { ...config.roles }
             };
+            // Ended elsewhere: the entry must not be used later, by whoever signs in as that user.
+            if (state.server.impersonating === false) saveImpersonation(null);
             applyInstanceLabel();
         } catch (error) {
             if (!quiet) log.warn('Could not load the app configuration; team commands are unavailable.', error);
         }
+    }
+
+    /** Asks for the configuration again when a command waits for it: the first request failed, or the app was off. */
+    let configRetry = null;
+    function retryServerConfig() {
+        if (state.server.loaded || configRetry) return;
+        configRetry = loadServerConfig().then(rebuildCommandIndex).finally(() => { configRetry = null; });
     }
 
     /* ====================================================================== *
@@ -1019,17 +1070,10 @@
      * @param {PageContext} context
      */
     function placeholderValue({ key, fallback }, args, context) {
-        let value;
-        if (key === 'arg') {
-            value = args.join(' ');
-        } else if (/^\d+$/.test(key)) {
-            value = args[Number(key)] ?? '';
-        } else {
-            value = context[key] ?? '';
-        }
-        if (!value && fallback) value = context[fallback] ?? '';
-        // Context values are trusted (they come from the page), typed values are sanitized.
-        return CONTEXT_KEYS.has(key) && !fallback ? String(value) : sanitizeArgument(value);
+        // Context values are used as they are (they come from the page): a query keeps its "^".
+        if (CONTEXT_KEYS.has(key)) return String(context[key] ?? '');
+        const typed = sanitizeArgument(key === 'arg' ? args.join(' ') : args[Number(key)]);
+        return typed || (fallback ? String(context[fallback] ?? '') : '');
     }
 
     /**
@@ -1052,6 +1096,7 @@
         }
         for (const placeholder of placeholdersOf(command)) {
             if (placeholderValue(placeholder, args, context)) continue;
+            if (placeholder.key === 'query' && context.kind === 'classic-list') continue; // a list without a filter
             if (CONTEXT_KEYS.has(placeholder.key)) return ('Open ' + CONTEXT_LABEL[placeholder.key] + ' first.');
             if (placeholder.fallback) return ('Type ' + argumentHint(command) + ' or open ' + CONTEXT_LABEL[placeholder.fallback] + ' first.');
             return ('Needs: ' + command.cmd + ' ' + argumentHint(command));
@@ -1113,7 +1158,7 @@
 
     /** One "-field:value" as an encoded condition, or null when it cannot be one. */
     function fieldCondition(field, typed) {
-        const value = sanitizeArgument(typed.replace(/^"(.*)"$/, '$1'));
+        const value = sanitizeArgument(typed.replace(/^(!?)"(.*)"$/, '$1$2'));
         const not = value.startsWith('!');
         const text = not ? value.slice(1) : value;
         if (!text) return null;
@@ -1219,31 +1264,57 @@
         return unknown;
     }
 
-    /** Adds conditions before any ORDERBY/GROUPBY part of an encoded query; sort replaces that order. */
+    /** The parts of an encoded query. "^^" is a caret inside a value, not a separator. */
+    const splitQuery = (query) => String(query ?? '').match(/(?:\^\^|[^^])+/g) ?? [];
+
+    /**
+     * Adds conditions to an encoded query, before its order; sort replaces that order. "^NQ"
+     * starts another query whose records are added, so each of them gets the conditions.
+     */
     function withTimeFilters(query, filters, sort = []) {
         if (!filters.length && !sort.length) return query;
-        const parts = String(query ?? '').split('^').filter(Boolean);
-        const at = parts.findIndex((part) => /^(ORDERBY|GROUPBY)/.test(part));
-        const head = at === -1 ? parts : parts.slice(0, at);
-        const tail = at === -1 ? [] : parts.slice(at);
-        const ordered = sort.some((part) => part.startsWith('ORDERBY')) ? tail.filter((part) => !part.startsWith('ORDERBY')) : tail;
-        return [...head, ...filters, ...ordered, ...sort].join('^');
+        const isOrder = (part) => /^(ORDERBY|GROUPBY)/.test(part);
+        const parts = splitQuery(query);
+        const conditions = [];
+        for (const part of parts.filter((item) => !isOrder(item))) {
+            if (part.startsWith('NQ') && conditions.length) conditions.push(...filters);
+            conditions.push(part);
+        }
+        const replacesOrder = sort.some((part) => part.startsWith('ORDERBY'));
+        const order = parts.filter((part) => isOrder(part) && !(replacesOrder && part.startsWith('ORDERBY')));
+        return [...conditions, ...filters, ...order, ...sort].join('^');
     }
 
     /** Adds conditions to the sysparm_query of a relative list URL. */
     function addToListUrl(url, filters, sort = []) {
         const parsed = new URL(url, window.location.origin);
         parsed.searchParams.set('sysparm_query', withTimeFilters(parsed.searchParams.get('sysparm_query') ?? '', filters, sort));
-        return parsed.pathname + parsed.search;
+        // "/.//host/a_list.do" has the path "//host/a_list.do", which alone would name another host.
+        return parsed.pathname.replace(/^\/{2,}/, '/') + parsed.search;
     }
 
+    /** What a browser reads as an address of its own, not as a path: "https:", "javascript:", "//host", " //host". */
+    const OWN_ADDRESS_PATTERN = /^(?:[a-z][a-z0-9+.-]*:|[\s/])/i;
+
     /**
-     * Opens a relative URL. Commands open a new tab by default (Enter); Shift + Enter opens
-     * them in this tab instead, on classic pages only. Workspaces always use a new tab.
-     * In the classic shell, this tab keeps the Next Experience header.
-     * @param {string} url
-     * @param {{ inNewTab?: boolean }} [options]
+     * The one check for every URL the app opens: a path on this instance and nothing else.
+     * The server has the same rule for team commands (IAUService._isSafeRelativeUrl).
+     * The browser drops tabs and line breaks and reads "\" as "/", so "/\t/host" would leave the
+     * instance; the path is looked at again after the browser's own reading of it.
+     * @returns {boolean}
      */
+    function isSafeRelativeUrl(url) {
+        // eslint-disable-next-line no-control-regex -- control characters are what this refuses
+        if (typeof url !== 'string' || !/^\/(?!\/)/.test(url) || /[\u0000-\u001f\u007f\\]/.test(url)) return false;
+        try {
+            const parsed = new URL(url, window.location.origin);
+            // The classic shell gets the address without its first slash: "/https://..." must not become one of another site.
+            return parsed.origin === window.location.origin && ![url, parsed.pathname].some((path) => OWN_ADDRESS_PATTERN.test(path.slice(1)));
+        } catch {
+            return false;
+        }
+    }
+
     const BLOCKED_TAB_MESSAGE = 'The browser blocked the new tab. Allow pop-ups for this instance, or press Shift + Enter to open it in this tab.';
 
     /**
@@ -1262,7 +1333,18 @@
         return true;
     }
 
+    /**
+     * Opens a relative URL. Commands open a new tab by default (Enter); Shift + Enter opens
+     * them in this tab instead, on classic pages only. Workspaces always use a new tab.
+     * In the classic shell, this tab keeps the Next Experience header.
+     * @param {string} url
+     * @param {{ inNewTab?: boolean }} [options]
+     */
     function navigateTo(url, { inNewTab = false } = {}) {
+        if (!isSafeRelativeUrl(url)) {
+            showToast('Not opened: the address is not a page of this instance.');
+            return;
+        }
         if (inNewTab || uiContext() === 'workspace') {
             // A Workspace in a new tab goes through the launcher, so the app is there from its first page.
             if (isOwnShellTarget(url)) {
@@ -1296,14 +1378,13 @@
         items.forEach((item, index) => {
             const prefix = ('Item ' + (index + 1) + ': ');
             if (!item || typeof item !== 'object') return errors.push((prefix + 'must be an object.'));
-            if (!COMMAND_NAME_PATTERN.test(item.cmd ?? '')) {
+            if (typeof item.cmd !== 'string' || !COMMAND_NAME_PATTERN.test(item.cmd)) {
                 return errors.push(('' + prefix + '"cmd" is required (letters, digits, . _ -, max ' + limits.commandName + ').'));
             }
             const hasUrl = typeof item.url === 'string' && item.url.length > 0;
             const hasTable = typeof item.table === 'string' && item.table.length > 0;
             if (hasUrl === hasTable) return errors.push((prefix + 'provide either "url" or "table" (not both).'));
-            const isSafeRelativeUrl = hasUrl && /^\/[^/\\]/.test(item.url) && !/^\/+(javascript|data):/i.test(item.url);
-            if (hasUrl && !isSafeRelativeUrl) return errors.push((prefix + '"url" must be a relative path starting with a single "/".'));
+            if (hasUrl && !isSafeRelativeUrl(item.url)) return errors.push((prefix + '"url" must be a relative path on this instance, starting with a single "/", without "\\" or line breaks.'));
             if (hasTable && !TABLE_NAME_PATTERN.test(item.table)) return errors.push((prefix + '"table" is not a valid table name.'));
             if (item.query !== undefined && (typeof item.query !== 'string' || item.query.length > limits.query)) {
                 return errors.push(('' + prefix + '"query" must be a string under ' + limits.query + ' characters.'));
@@ -1353,7 +1434,7 @@
 
     function parseInput(text) {
         // A filter value may hold spaces in quotes: -short_description:"printer jam"
-        const [first = '', ...args] = String(text).match(/-[a-z0-9_.]+:"[^"]*"|\S+/gi) ?? [];
+        const [first = '', ...args] = String(text).match(/-[a-z0-9_.]+:!?"[^"]*"|\S+/gi) ?? [];
         return { commandName: first.toLowerCase(), args };
     }
 
@@ -1512,16 +1593,30 @@
             if (name === 'class') {
                 node.className = value;
             } else {
-                node.setAttribute(name, value);
+                node.setAttribute(name, name === 'title' || name === 'aria-label' ? shownText(value) : value);
             }
         }
-        if (text !== undefined) node.textContent = state.enabled.privacy ? maskPrivate(text) : text;
+        if (text !== undefined) node.textContent = shownText(text);
         return node;
     }
 
-    /** Privacy mode: "jane.doe@acme.com" -> "j***@acme.com". */
-    const EMAIL_PATTERN = /([A-Za-z0-9])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
-    const maskPrivate = (text) => String(text).replace(EMAIL_PATTERN, '$1***@$2');
+    /**
+     * Privacy mode: "jane.doe@acme.com" -> "j***@acme.com", also written as jane.doe%40acme.com in
+     * a URL. A match starts only where the name starts and the name has a limit, so a long text
+     * without an address costs one pass. The quote is part of o'brien@, but not of 'bob@acme.com'.
+     */
+    const EMAIL_PATTERN = /(?<![\p{L}\p{N}\p{M}._%+-]|[\p{L}\p{N}\p{M}._%+-]')([\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+'-]{0,254}(@|%40)((?:[\p{L}\p{N}\p{M}-]+\.)+\p{L}[\p{L}\p{N}\p{M}-]+)/giu;
+    const maskPrivate = (text) => {
+        const plain = String(text);
+        return /@|%40/.test(plain) ? plain.replace(EMAIL_PATTERN, '$1***$2$3') : plain;
+    };
+    /** A text as the palette shows it: masked in privacy mode. For every text not set by createElement. */
+    const shownText = (text) => (state.enabled.privacy ? maskPrivate(text) : String(text));
+    /** The start of a long text. Masked before the cut: half an address is not recognised as one. */
+    const shortText = (text, max, end = '...') => {
+        const shown = shownText(text);
+        return shown.length > max ? shown.slice(0, max) + end : shown;
+    };
 
     const LIGHT_COLORS = '--tn-bg:#fff;--tn-fg:#1d2733;--tn-muted:#5f6b78;--tn-line:#dde3ea;--tn-hi:#e8f1ff;--tn-accent:#1f6feb;--tn-accent-fg:#fff;--tn-error:#c62828;--tn-error-fg:#fff;--tn-ok:#1a7f37;--tn-warn-bg:#fff4e5;--tn-warn:#8a5a00;color-scheme:light';
     const DARK_COLORS = '--tn-bg:#1c2128;--tn-fg:#e6edf3;--tn-muted:#8b98a5;--tn-line:#30363d;--tn-hi:#263445;--tn-accent:#58a6ff;--tn-accent-fg:#0d1117;--tn-error:#ff7b72;--tn-error-fg:#0d1117;--tn-ok:#3fb950;--tn-warn-bg:#3a2f17;--tn-warn:#f0c26a;color-scheme:dark';
@@ -1683,7 +1778,7 @@
         '[data-sn-tn-label]{cursor:help}',
         '.sn-tn-overlay{position:fixed;inset:0;background:rgba(0,0,0,.38);-webkit-backdrop-filter:blur(8px) saturate(1.2);backdrop-filter:blur(8px) saturate(1.2);z-index:100000;display:flex;justify-content:center;align-items:flex-start;padding:10vh 0 6vh;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;animation:iau-fade .24s ease-out}',
         // A view taller than the window (many versions in diff, long access checks) scrolls with the overlay.
-        '.sn-tn-dialog{flex:none}',
+        '.sn-tn-dialog{flex:none}.sn-tn-dialog:focus{outline:none}',
         '.sn-tn-overlay.sn-tn-closing{animation:iau-fade .18s ease-in reverse forwards;pointer-events:none}.sn-tn-closing .sn-tn-dialog{animation:iau-sheet-out .18s ease-in forwards}',
         '.sn-tn-dialog.sn-tn-view-in>*{animation:iau-view-in .24s var(--tn-ease) both}',
         '.sn-tn-dialog{animation:iau-sheet-in .36s var(--tn-ease);background:var(--tn-bg);color:var(--tn-fg);width:min(720px,94vw);border-radius:16px;border:1px solid var(--tn-line);box-shadow:0 24px 64px rgba(0,0,0,.32);font-size:14px;line-height:1.4;font-family:inherit;overflow:hidden}',
@@ -1816,8 +1911,32 @@
 
     const isPaletteOpen = () => state.palette !== null;
 
+    /** Ends the recording of keys, if any: closed without this, the next key press would be lost. */
+    let cancelRecording = null;
+
+    /** The element with the focus, also inside shadow roots (the Next Experience header, Workspaces). */
+    function focusedElement() {
+        let element = document.activeElement;
+        while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+        return element;
+    }
+
+    /** Tab and Shift + Tab go round inside the dialog; the page behind it is out of reach. */
+    function keepFocusInside(event, dialog) {
+        const stops = [...dialog.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+            .filter((element) => !element.disabled && element.tabIndex >= 0 && element.getClientRects().length > 0);
+        const [first] = stops;
+        const last = stops.at(-1);
+        const active = document.activeElement;
+        const leaves = event.shiftKey ? active === first || active === dialog : active === last;
+        if (first && !leaves) return;
+        event.preventDefault();
+        ((event.shiftKey ? last : first) ?? dialog).focus();
+    }
+
     function closePalette() {
         const returnFocusTo = state.palette?.returnFocusTo;
+        cancelRecording?.();
         leave(document.getElementById(CONFIG.paletteElementId), 200);
         state.palette = null;
         if (returnFocusTo instanceof HTMLElement && returnFocusTo.isConnected) returnFocusTo.focus();
@@ -1828,20 +1947,25 @@
         if (state.palette) return state.palette;
         injectStyles();
         const overlay = createElement('div', { id: CONFIG.paletteElementId, class: 'sn-tn-overlay', 'data-iau-theme': state.choices.theme });
-        const dialog = createElement('div', { class: 'sn-tn-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' });
+        // tabindex: a click on plain text keeps the focus, and the keyboard, in the dialog.
+        const dialog = createElement('div', { class: 'sn-tn-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette', tabindex: '-1' });
+        const returnFocusTo = focusedElement();
         overlay.append(dialog);
         document.body.append(overlay);
         overlay.addEventListener('keydown', (event) => {
+            if (isComposing(event)) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
                 closePalette();
+            } else if (event.key === 'Tab' && !event.defaultPrevented) {
+                keepFocusInside(event, dialog);
             }
         });
         overlay.addEventListener('mousedown', (event) => {
             if (event.target === overlay) closePalette();
         });
-        state.palette = { overlay, dialog, returnFocusTo: document.activeElement, context: getPageContext() };
+        state.palette = { overlay, dialog, returnFocusTo, context: getPageContext() };
         return state.palette;
     }
 
@@ -1851,7 +1975,7 @@
         const newView = dialog.getAttribute('aria-label') !== label && dialog.childElementCount > 0;
         dialog.replaceChildren();
         dialog.classList.remove('sn-tn-settings-dialog');
-        dialog.setAttribute('aria-label', label);
+        dialog.setAttribute('aria-label', shownText(label));
         // A short fade when the palette moves to another view (not when a view draws itself again).
         if (newView && !reducedMotion()) {
             dialog.classList.remove('sn-tn-view-in');
@@ -1870,7 +1994,7 @@
      * @param {(text: string) => (PaletteRow[] | Promise<PaletteRow[]>)} options.getRows
      * @param {(row: any, text: string) => string} options.footerFor  Footer text for the selected row.
      * @param {(row: any, text: string, opts: { inNewTab: boolean }) => void} options.onRun
-     * @param {(input: HTMLInputElement) => void} [options.onTab]
+     * @param {(input: HTMLInputElement, row: any) => void} [options.onTab]
      * @param {HTMLElement} [options.statusLine]
      * @param {number} [options.debounceMs]
      */
@@ -1889,14 +2013,16 @@
         if (preview) dialog.append(preview);
         input.value = initialText;
 
-        const view = { input, list, footer, rows: [], requestId: 0 };
+        // stale: the text changed and the rows shown still belong to the text before it.
+        const view = { input, list, footer, rows: [], requestId: 0, stale: false };
         state.palette.view = view;
         state.selectedIndex = 0;
 
         const renderFooter = () => {
             footer.className = 'sn-tn-foot';
             const row = view.rows[state.selectedIndex];
-            footer.textContent = row ? footerFor(row, input.value) : (view.loading ? 'Searching...' : view.emptyMessage ?? 'No results.');
+            const waiting = view.stale || (view.loading && !row);
+            footer.textContent = shownText(waiting ? 'Searching...' : row ? footerFor(row, input.value) : view.emptyMessage ?? 'No results.');
             if (preview) onSelect(row, input.value, preview);
         };
 
@@ -1921,7 +2047,7 @@
         view.render = renderRows;
         view.showError = (message) => {
             footer.className = 'sn-tn-foot err';
-            footer.textContent = message;
+            footer.textContent = shownText(message);
         };
 
         let timer = 0;
@@ -1930,8 +2056,10 @@
 
         input.addEventListener('input', () => {
             state.selectedIndex = 0;
+            view.stale = true;
             window.clearTimeout(timer);
             if (debounceMs) {
+                renderFooter();
                 timer = window.setTimeout(refresh, debounceMs);
             } else {
                 refresh();
@@ -1951,6 +2079,7 @@
     function loadListRows(view, result, renderFooter) {
         const requestId = ++view.requestId;
         if (!result || typeof result.then !== 'function') {
+            view.stale = false;
             view.rows = result;
             view.render();
             return;
@@ -1960,11 +2089,13 @@
         result.then((rows) => {
             if (requestId !== view.requestId || state.palette?.view !== view) return;
             view.loading = false;
+            view.stale = false;
             view.rows = rows;
             view.render();
         }, (error) => {
-            if (requestId !== view.requestId) return;
+            if (requestId !== view.requestId || state.palette?.view !== view) return;
             view.loading = false;
+            view.stale = false;
             view.rows = [];
             view.render();
             view.showError(error.message);
@@ -1981,6 +2112,7 @@
         if (row.recordUrl) node.append(rowRecordLink(row));
         node.addEventListener('mousedown', (event) => {
             event.preventDefault();
+            if (event.button) return; // the right button opens the menu, the middle one scrolls
             state.selectedIndex = index;
             run(event);
         });
@@ -2002,23 +2134,29 @@
         return link;
     }
 
+    /** Keys that belong to an input method (Japanese, Chinese...): Enter there picks a word, Escape drops it. */
+    const isComposing = (event) => event.isComposing === true || event.keyCode === 229;
+
     /**
      * Arrow keys move the selection, Tab completes, Enter runs (Shift + Enter: in this tab).
-     * Ctrl or Cmd + Enter opens the record of a row that has one.
+     * Ctrl or Cmd + Enter opens the record of a row that has one. While the rows still belong to
+     * the text before the last key, Enter does nothing: it would run something else than typed.
      */
     function listKeyDown(event, view, { onRun, onTab, refresh }) {
+        if (isComposing(event)) return;
         const { input } = view;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             const delta = event.key === 'ArrowDown' ? 1 : -1;
             state.selectedIndex = Math.max(0, Math.min(state.selectedIndex + delta, view.rows.length - 1));
             view.render();
-        } else if (event.key === 'Tab' && onTab && view.rows[state.selectedIndex]) {
+        } else if (event.key === 'Tab' && !event.shiftKey && onTab && !view.stale && view.rows[state.selectedIndex]) {
             event.preventDefault();
-            onTab(input);
+            onTab(input, view.rows[state.selectedIndex]);
             refresh();
         } else if (event.key === 'Enter') {
             event.preventDefault();
+            if (view.stale) return;
             const row = view.rows[state.selectedIndex];
             if (row?.recordUrl && (event.ctrlKey || event.metaKey)) {
                 openInNewTab(row.recordUrl);
@@ -2072,9 +2210,8 @@
             onRun: (entry, text, options) => (entry.unavailable
                 ? state.palette.view.showError(unavailableMessage(entry))
                 : runEntry(entry, parseInput(text).args, options)),
-            onTab: (input) => {
-                const entry = state.visibleEntries[state.selectedIndex];
-                input.value = (entry.cmd + ' ');
+            onTab: (input, entry) => {
+                input.value = [entry.cmd, ...parseInput(input.value).args].join(' ') + (parseInput(input.value).args.length ? '' : ' ');
             },
             onSelect: (entry, text, node) => previewResults(entry, text, node)
         });
@@ -2097,8 +2234,7 @@
         node.replaceChildren();
         const context = state.palette?.context;
         if (!entry || entry.unavailable || entry.run || !context || !opensList(entry) || entry.confirm) return;
-        const typed = parseInput(text);
-        const args = typed.commandName === entry.cmd ? typed.args : [];
+        const { args } = parseInput(text); // the same arguments Enter would use, also for a name typed in part
         if (readinessProblem(entry, args, context)) return;
         const url = new URL(buildCommandUrl(entry, args, context), window.location.origin);
         const table = url.pathname.replace(/^\//, '').replace(/_list\.do$/, '');
@@ -2115,7 +2251,7 @@
                         requestJson('/api/now/stats/' + table + '?' + new URLSearchParams({ sysparm_count: 'true', sysparm_query: query })),
                         queryTable(table, query, ['sys_id', ...PREVIEW_FIELDS].join(','), 3)
                     ]);
-                    result = { at: Date.now(), count: Number(stats?.stats?.count ?? 0), rows: rows ?? [] };
+                    result = { at: Date.now(), count: Number(stats?.stats?.count ?? 0), rows };
                     previewCache.set(key, result);
                 } catch {
                     return; // a preview is optional (no access to the table, for example)
@@ -2125,7 +2261,7 @@
             node.replaceChildren(createElement('strong', {}, result.count.toLocaleString() + ' record' + (result.count === 1 ? '' : 's')));
             for (const row of result.rows) {
                 const label = PREVIEW_FIELDS.map((field) => row[field]).filter(Boolean).slice(0, 2).join(' · ') || row.sys_id;
-                const link = createElement('a', { href: '/' + table + '.do?sys_id=' + row.sys_id, target: '_blank', rel: 'noopener' }, label.slice(0, 80));
+                const link = createElement('a', { href: '/' + table + '.do?sys_id=' + row.sys_id, target: '_blank', rel: 'noopener' }, shortText(label, 80, ''));
                 link.addEventListener('mousedown', (event) => event.stopPropagation());
                 node.append(link);
             }
@@ -2137,9 +2273,26 @@
     async function loadStatusLine(statusLine) {
         try {
             const { application, updateSet } = await loadHeaderContext();
-            statusLine.textContent = ('Update set: ' + updateSet.name + '  ·  Scope: ' + application.name);
+            statusLine.textContent = shownText('Update set: ' + updateSet.name + '  ·  Scope: ' + application.name);
             statusLine.hidden = false;
         } catch { /* status is informational only */ }
+    }
+
+    /**
+     * Runs an action and shows what goes wrong, at once or later (tools that read first are
+     * asynchronous). Such an action returns its promise.
+     */
+    async function runReportingErrors(cmd, run) {
+        try {
+            await run();
+        } catch (error) {
+            const message = error?.message ?? String(error);
+            if (state.palette?.view?.input.isConnected) {
+                state.palette.view.showError(message);
+            } else {
+                showToast(cmd + ': ' + message);
+            }
+        }
     }
 
     /**
@@ -2152,11 +2305,12 @@
         const inNewTab = entry.sameTab ? false : wantsNewTab;
         const stopped = policyProblem(entry.cmd);
         if (stopped) {
+            retryServerConfig();
             state.palette?.view?.showError(stopped);
             return;
         }
         if (entry.run) {
-            entry.run();
+            runReportingErrors(entry.cmd, () => entry.run());
             return;
         }
         const context = state.palette?.context ?? getPageContext();
@@ -2168,14 +2322,7 @@
         recordCommandUse(entry.cmd);
 
         if (entry.action) {
-            // Tools that read first are asynchronous: what goes wrong there is shown, not lost.
-            Promise.resolve(TOOL_ACTIONS[entry.action]({ args, context, inNewTab, command: entry })).catch((error) => {
-                if (state.palette?.view) {
-                    state.palette.view.showError(error.message);
-                } else {
-                    showToast(entry.cmd + ': ' + error.message);
-                }
-            });
+            runReportingErrors(entry.cmd, () => TOOL_ACTIONS[entry.action]({ args, context, inNewTab, command: entry }));
             return;
         }
         const url = buildCommandUrl(entry, args, context);
@@ -2241,23 +2388,25 @@
     function copyFromContext(label, value, missing) {
         if (!value) {
             state.palette?.view?.showError(missing);
-            return;
+            return undefined;
         }
-        copyText(value).then((copied) => {
+        return copyText(value).then((copied) => {
             closePalette();
-            showToast(copied ? ('Copied ' + label + ': ' + (value.length > 60 ? (value.slice(0, 57) + '...') : value)) : 'Copy was blocked by the browser.');
+            showToast(copied ? ('Copied ' + label + ': ' + shortText(value, 60)) : 'Copy was blocked by the browser.');
         });
     }
+
+    /** A text as one JavaScript string literal: nothing in it can end the string or start code. */
+    const jsString = (text) => "'" + String(text).replace(/[\\']/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r')
+        .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + "'";
 
     /** GlideRecord snippet for the current record or list. */
     function glideRecordSnippet(context) {
         if (!context.table) return '';
-        const variable = 'gr';
-        if (context.sys_id) {
-            return ('var ' + variable + ' = new GlideRecord(\'' + context.table + '\');\nif (' + variable + '.get(\'' + context.sys_id + '\')) {\n    gs.info(' + variable + '.getDisplayValue());\n}');
-        }
-        const queryLine = context.query ? ('\n' + variable + '.addEncodedQuery(\'' + context.query.replace(/'/g, "\\'") + '\');') : '';
-        return ('var ' + variable + ' = new GlideRecord(\'' + context.table + '\');' + queryLine + '\n' + variable + '.setLimit(100);\n' + variable + '.query();\nwhile (' + variable + '.next()) {\n    gs.info(' + variable + '.getDisplayValue());\n}');
+        const open = 'var gr = new GlideRecord(' + jsString(context.table) + ');';
+        if (context.sys_id) return open + '\nif (gr.get(' + jsString(context.sys_id) + ')) {\n    gs.info(gr.getDisplayValue());\n}';
+        const queryLine = context.query ? '\ngr.addEncodedQuery(' + jsString(context.query) + ');' : '';
+        return open + queryLine + '\ngr.setLimit(100);\ngr.query();\nwhile (gr.next()) {\n    gs.info(gr.getDisplayValue());\n}';
     }
 
     /** Absolute link to the current record or list. */
@@ -2305,7 +2454,7 @@
         performance: () => showPerformance(),
         problemReport: ({ context }) => showProblemReport(context),
         instanceHealth: () => showInstanceHealth(),
-        copyWorkspaceLink: () => { copyWorkspaceLink(); },
+        copyWorkspaceLink: () => copyWorkspaceLink(),
 
         findSysId: ({ args }) => showSysIdResults(args[0]),
         codeSearch: ({ args }) => showCodeSearch(args.join(' ')),
@@ -2367,7 +2516,7 @@
         formatScripts: ({ args }) => formatScriptFields(args[0] ?? ''),
         formDebug: ({ command, context }) => {
             const changed = changeFormForDebugging(command.formChange);
-            if (changed.length) audited('form.debug', { table: context.table, id: context.sys_id, label: command.cmd, details: changed.join(', ') });
+            return changed.length ? audited('form.debug', { table: context.table, id: context.sys_id, label: command.cmd, details: changed.join(', ') }) : undefined;
         },
         formValues: () => showFormValues(),
         listSysIds: () => copyListSysIds(),
@@ -2392,14 +2541,7 @@
             closePalette();
             navigateTo(url, { inNewTab });
         },
-        fieldInfo: ({ args }) => {
-            const form = findFormWindow()?.g_form;
-            if (!form) {
-                state.palette?.view?.showError('Open a form first.');
-                return;
-            }
-            showFieldInfo(args[0]);
-        }
+        fieldInfo: ({ args }) => showFieldInfoHere(args[0])
     };
 
     /* ---------- Diagnostics page (log.scan, lint, lint.app, field.who) ----------
@@ -2554,11 +2696,14 @@
 
     /** The last check of each editor model (by URI): its code and findings, for the quick fixes. */
     const codeCheckState = new Map();
+    /** The code each editor (Monaco or CodeMirror) had when it was checked: fixes are positions in it. */
+    const checkedCode = new WeakMap();
 
     /** Underlines the findings in a Monaco editor (hover shows the reason). Empty list: clears them. */
     function markFindings(win, table, field, findings, code) {
         const found = scriptEditor(win, table, field);
         const monaco = win.monaco;
+        if (found) checkedCode.set(found.editor, code);
         if (found?.kind !== 'monaco' || !monaco?.editor?.setModelMarkers) return;
         const model = found.editor.getModel();
         if (!model) return;
@@ -2592,8 +2737,7 @@
         const fixes = findings.filter((f) => f.edits?.length);
         if (!found || !fixes.length) return false;
         const code = editorValue(win, table, field);
-        const checked = found.kind === 'monaco' ? codeCheckState.get(String(found.editor.getModel()?.uri))?.code : null;
-        if (found.kind === 'monaco' && checked !== code) return false;
+        if (checkedCode.get(found.editor) !== code) return false;
         const edits = fixes.flatMap((f) => f.edits);
         if (found.kind === 'monaco') {
             const model = found.editor.getModel();
@@ -2708,7 +2852,8 @@
                 listeners.push({ dispose: () => found.editor.off('changes', onChange) });
             }
         });
-        listeners.push({ dispose: () => win.clearTimeout(timer) });
+        // No editor yet: the next check looks again.
+        if (listeners.length) listeners.push({ dispose: () => win.clearTimeout(timer) });
     }
 
     function stopWatchingEditors(win) {
@@ -2747,7 +2892,8 @@
             if (form.isEsLatestVisible && typeof form.useEsLatest === 'function') esLatest = form.useEsLatest() === true;
         } catch { esLatest = undefined; }
         const isClientAction = table === 'sys_ui_action' && valueOf('client') === 'true';
-        const fields = spec.fields.filter((f) => form.hasField?.(f.field) !== false && editorValue(win, table, f.field).trim());
+        const onForm = spec.fields.filter((f) => form.hasField?.(f.field) !== false);
+        const fields = onForm.filter((f) => editorValue(win, table, f.field).trim());
         const results = await Promise.all(fields.map(async (f) => {
             const kind = f.kind === 'server' && isClientAction && f.field === 'script' ? 'mixed' : f.kind;
             const code = editorValue(win, table, f.field);
@@ -2756,7 +2902,7 @@
             return { field: f.field, label: String(form.getLabelOf?.(f.field) || f.field).split(' | ')[0], findings, ecma: findings.ecma ?? null, readOnly: editorReadOnly(win, table, f.field) };
         }));
         showCodeCheckPanel(win, table, results, spec.label, diagnostics);
-        watchEditors(win, table, fields);
+        watchEditors(win, table, onForm); // also the empty ones: code may be typed there next
     }
 
     function clearCodeCheck(win) {
@@ -2846,7 +2992,7 @@
         const make = (tag, attributes, text) => {
             const node = doc.createElement(tag);
             Object.entries(attributes ?? {}).forEach(([name, value]) => { if (value !== undefined && value !== null) node.setAttribute(name, value); });
-            if (text !== undefined) node.textContent = text;
+            if (text !== undefined) node.textContent = shownText(text);
             return node;
         };
         const fixButton = (text, title, field, findings) => {
@@ -2917,14 +3063,36 @@
             });
             row.append(button);
             field.setAttribute('data-sn-tn-codecheck', '1');
-            state.decorationUndo.push(() => {
+            addUndo(field, () => {
                 button.remove();
                 field.removeAttribute('data-sn-tn-codecheck');
             });
         }
     }
 
+    /**
+     * An answer that is asked for once and kept while a picker is open. A failure is not kept:
+     * the next key press asks again.
+     * @returns {{ get: () => Promise<any>, clear: () => void }}
+     */
+    function loadOnce(load) {
+        let loading = null;
+        return {
+            get() {
+                if (!loading) {
+                    const request = load();
+                    loading = request;
+                    request.catch(() => { if (loading === request) loading = null; });
+                }
+                return loading;
+            },
+            clear() { loading = null; }
+        };
+    }
+
     /* ---------- sys_id lookup ---------- */
+
+    const SYS_ID_SEARCH_CUT = 'The search stopped at its time limit: not every table was searched.';
 
     async function showSysIdResults(sysId) {
         const id = String(sysId ?? '').trim().toLowerCase();
@@ -2932,31 +3100,40 @@
             state.palette?.view?.showError('A sys_id has 32 hexadecimal characters.');
             return;
         }
-        showListView({
+        let incomplete = false;
+        // Searched once; what is typed then only filters what was found.
+        const found = loadOnce(async () => {
+            // Quick search first (application files + common tables), then every base table.
+            let result = await requestJson(('' + CONFIG.restBase + '/sysid/' + id));
+            if (!result.matches?.length) {
+                state.palette?.view && (state.palette.view.footer.textContent = 'Not in common tables. Searching every table...');
+                result = await requestJson(('' + CONFIG.restBase + '/sysid/' + id + '?deep=true'));
+            }
+            incomplete = result.incomplete === true;
+            if (incomplete) view.emptyMessage = 'Not found so far. ' + SYS_ID_SEARCH_CUT;
+            return asList(result.matches).map((match) => ({
+                cmd: match.table,
+                title: match.display || '(no display value)',
+                detail: match.tableLabel,
+                tag: match.source,
+                url: ('/' + match.table + '.do?sys_id=' + id)
+            }));
+        });
+        const view = showListView({
             label: 'sys_id lookup',
-            placeholder: id,
+            placeholder: 'Filter the records found for ' + id,
             initialText: '',
-            getRows: async () => {
-                // Quick search first (application files + common tables), then every base table.
-                let result = await requestJson(('' + CONFIG.restBase + '/sysid/' + id));
-                if (!result.matches?.length) {
-                    state.palette?.view && (state.palette.view.footer.textContent = 'Not in common tables. Searching every table...');
-                    result = await requestJson(('' + CONFIG.restBase + '/sysid/' + id + '?deep=true'));
-                }
-                return (result.matches ?? []).map((match) => ({
-                    cmd: match.table,
-                    title: match.display || '(no display value)',
-                    detail: match.tableLabel,
-                    tag: match.source,
-                    url: ('/' + match.table + '.do?sys_id=' + id)
-                }));
+            getRows: async (text) => {
+                const filter = text.trim().toLowerCase();
+                return (await found.get()).filter((row) => (row.cmd + ' ' + row.title + ' ' + (row.detail ?? '')).toLowerCase().includes(filter));
             },
-            footerFor: (row) => row.url,
+            footerFor: (row) => row.url + (incomplete ? '  (' + SYS_ID_SEARCH_CUT + ')' : ''),
             onRun: (row, _text, options) => {
                 closePalette();
                 navigateTo(row.url, options);
             }
-        }).emptyMessage = 'No record with this sys_id was found in the searched tables.';
+        });
+        view.emptyMessage = 'No record with this sys_id was found in the searched tables.';
     }
 
     /* ---------- Code search ---------- */
@@ -2971,7 +3148,7 @@
                 const term = text.trim();
                 if (term.length < 3) return [];
                 const params = new URLSearchParams({ term, search_all_scopes: 'true', limit: '50' });
-                const groups = await requestJson(('' + PLATFORM_API.codeSearch + '?' + params));
+                const groups = asList(await requestJson(('' + PLATFORM_API.codeSearch + '?' + params)));
                 return groups.flatMap((group) => (group.hits ?? []).map((hit) => {
                     // Show the line that contains the term, not the first context line.
                     const lines = hit.matches?.[0]?.lineMatches ?? [];
@@ -3001,12 +3178,13 @@
     const CONTEXT_STATUS_LABEL = 'Current update set and scope';
 
     function showUpdateSetPicker(initialText) {
-        showListView({
+        const sets = loadOnce(() => requestJson(PLATFORM_API.updateSet));
+        const view = showListView({
             label: UPDATE_SET_PICKER_LABEL,
             placeholder: 'Filter update sets in progress',
             initialText,
             getRows: async (text) => {
-                const result = await requestJson(PLATFORM_API.updateSet);
+                const result = await sets.get();
                 const filter = text.trim().toLowerCase();
                 return (result.updateSet ?? [])
                     .filter((set) => !filter || set.name.toLowerCase().includes(filter))
@@ -3023,16 +3201,17 @@
                     .catch((error) => state.palette?.view?.showError(('Could not switch: ' + error.message)));
             }
         });
+        view.reload = () => { sets.clear(); view.refresh(); };
     }
 
     function showScopePicker(initialText) {
-        showListView({
+        const applications = loadOnce(() => requestJson(PLATFORM_API.application));
+        const view = showListView({
             label: SCOPE_PICKER_LABEL,
             placeholder: 'Filter applications',
             initialText,
-            debounceMs: CONFIG.pickerSearchDelayMs,
             getRows: async (text) => {
-                const result = await requestJson(PLATFORM_API.application);
+                const result = await applications.get();
                 const filter = text.trim().toLowerCase();
                 return (result.list ?? [])
                     .filter((app) => !filter || ('' + app.name + ' ' + app.scopeName).toLowerCase().includes(filter))
@@ -3050,6 +3229,7 @@
                     .catch((error) => state.palette?.view?.showError(('Could not switch: ' + error.message)));
             }
         });
+        view.reload = () => { applications.clear(); view.refresh(); };
     }
 
     async function showStatusView() {
@@ -3063,15 +3243,7 @@
             row.append(createElement('th', {}, label), createElement('td', {}, value));
             table.append(row);
         };
-        try {
-            const { application, updateSet } = await loadHeaderContext();
-            addRow('Update set', updateSet.name);
-            addRow('Application', application.name);
-            addRow('Scope', application.scope);
-            addRow('Palette version', CONFIG.version);
-        } catch (error) {
-            addRow('Error', error.message);
-        }
+        // The buttons first: while the answer is on its way, another view can take the dialog.
         const bar = createElement('div', { class: 'sn-tn-bar' });
         const switchSet = createElement('button', { class: 'sn-tn-btn', type: 'button' }, 'Switch update set');
         const switchScope = createElement('button', { class: 'sn-tn-btn', type: 'button' }, 'Switch scope');
@@ -3082,12 +3254,44 @@
         switchScope.addEventListener('click', () => showScopePicker(''));
         close.addEventListener('click', closePalette);
         close.focus();
+        try {
+            const { application, updateSet } = await loadHeaderContext();
+            addRow('Update set', updateSet.name);
+            addRow('Application', application.name);
+            addRow('Scope', application.scope);
+            addRow('Palette version', CONFIG.version);
+        } catch (error) {
+            addRow('Error', error.message);
+        }
     }
 
     /* ---------- Impersonation (power role) ---------- */
 
     function hasPowerAccess() {
         return currentUserHasRole(CONFIG.powerRole) || state.server.hasPowerRole;
+    }
+
+    /*
+     * Who started an impersonation here, and as whom. One key for the browser, not one per user:
+     * the user is another one as soon as the page reloads and would never find the entry.
+     */
+    function saveImpersonation(entry) {
+        try {
+            if (entry) window.localStorage.setItem(CONFIG.storage.impersonator, JSON.stringify(entry));
+            else window.localStorage.removeItem(CONFIG.storage.impersonator);
+        } catch { /* storage blocked: the user menu in the header still ends it */ }
+    }
+
+    /** @returns {{ original: string, target: string }|null} null unless this user is the one acted as. */
+    function impersonationNow() {
+        if (state.server.impersonating !== true) return null;
+        try {
+            const entry = JSON.parse(window.localStorage.getItem(CONFIG.storage.impersonator) ?? 'null');
+            const valid = [entry?.original, entry?.originalName, entry?.target].every((value) => typeof value === 'string' && value);
+            return valid && entry.target === currentUserSysId() && entry.original !== entry.target ? entry : null;
+        } catch {
+            return null;
+        }
     }
 
     /** Asks, writes the audit entry (while still this user), then impersonates. */
@@ -3102,8 +3306,14 @@
                         closePalette();
                         return;
                     }
-                    writeStorage(CONFIG.storage.impersonator, readStorage(CONFIG.storage.impersonator, null) ?? currentUserSysId());
+                    // From one impersonated user to the next: the way back stays the first account.
+                    const started = impersonationNow();
+                    // An impersonation started elsewhere: this user is not the account to go back to, and which one is is not known.
+                    const known = started || state.server.impersonating === false;
+                    const original = started?.original ?? currentUserSysId();
+                    const originalName = started?.originalName ?? window.g_user?.userName ?? '';
                     await requestJson(PLATFORM_API.impersonate(row.sysId), { method: 'POST', body: {} });
+                    saveImpersonation(known ? { original, originalName, target: row.sysId } : null);
                     (window.top ?? window).location.reload();
                 } catch (error) {
                     showToast(('Impersonation failed: ' + error.message));
@@ -3130,21 +3340,29 @@
         }).emptyMessage = 'Type at least 2 characters.';
     }
 
-    function endImpersonation() {
-        const originalUser = readStorage(CONFIG.storage.impersonator, null);
-        if (!originalUser || originalUser === currentUserSysId()) {
-            state.palette?.view?.showError('No impersonation started from the palette. Use the user menu in the header.');
+    async function endImpersonation() {
+        const view = state.palette?.view;
+        // Asked now: it may have ended in another tab since this page loaded. Without an answer nothing is sent.
+        await loadServerConfig();
+        rebuildCommandIndex();
+        if (state.palette?.view !== view) return; // closed meanwhile
+        const impersonation = impersonationNow();
+        if (!impersonation) {
+            view?.showError((state.server.impersonating === null ? 'The server did not say whether you are impersonating.' : 'No impersonation started from the palette.') + ' Use the user menu in the header.');
             return;
         }
         showConfirmation({
             title: 'End impersonation',
-            message: 'Return to your own account? The page will reload.',
+            message: 'Return to the account ' + impersonation.originalName + '? The page will reload.',
             confirmLabel: 'End impersonation',
             danger: false,
             onConfirm: async () => {
                 try {
-                    await requestJson(PLATFORM_API.impersonate(originalUser), { method: 'POST', body: {} });
-                    writeStorage(CONFIG.storage.impersonator, null);
+                    // Logged while still this user, whose missing role may refuse it: going back must work anyway.
+                    await requestJson(CONFIG.restBase + '/audit', { method: 'POST', body: { action: 'impersonate.end', table: 'sys_user', id: impersonation.target } })
+                        .catch((error) => log.warn('Not written to the audit log: impersonate.end', error));
+                    await requestJson(PLATFORM_API.impersonate(impersonation.original), { method: 'POST', body: {} });
+                    saveImpersonation(null);
                     (window.top ?? window).location.reload();
                 } catch (error) {
                     showToast(('Could not end impersonation: ' + error.message + '. Use the user menu in the header.'));
@@ -3168,7 +3386,7 @@
         const scopeInput = createElement('input', { class: 'sn-tn-field', type: 'text', value: recentScripts[0]?.scope ?? 'global', 'aria-label': 'Scope', size: '18' });
         const historySelect = createElement('select', { class: 'sn-tn-field', 'aria-label': 'Recent scripts' });
         historySelect.append(createElement('option', { value: '' }, recentScripts.length ? 'Recent scripts...' : 'No recent scripts'));
-        recentScripts.forEach((item, index) => historySelect.append(createElement('option', { value: String(index) }, ('' + item.scope + ': ' + item.script.split('\n')[0].slice(0, 50)))));
+        recentScripts.forEach((item, index) => historySelect.append(createElement('option', { value: String(index) }, item.scope + ': ' + shortText(item.script.split('\n')[0], 50, ''))));
         const runButton = createElement('button', { class: 'sn-tn-btn primary', type: 'button' }, 'Review and run');
         const cancelButton = createElement('button', { class: 'sn-tn-btn', type: 'button' }, 'Cancel');
         const bar = createElement('div', { class: 'sn-tn-bar' });
@@ -3191,7 +3409,8 @@
             const script = editor.value.trim();
             const scope = scopeInput.value.trim() || 'global';
             if (!script) return;
-            const preview = createElement('pre', { class: 'sn-tn-editor', style: 'height:auto;max-height:30vh;overflow:auto;margin:0' }, script);
+            const preview = createElement('pre', { class: 'sn-tn-editor', style: 'height:auto;max-height:30vh;overflow:auto;margin:0' });
+            preview.textContent = script; // never masked: this is what will run
             showConfirmation({
                 title: 'Run background script',
                 message: ('Run this script now in scope "' + scope + '"? It executes immediately on the server and cannot be undone by the palette.'),
@@ -3254,7 +3473,7 @@
 
         const showError = (text) => {
             message.className = 'sn-tn-foot err';
-            message.textContent = text;
+            message.textContent = shownText(text);
         };
         cancelButton.addEventListener('click', closePalette);
         saveButton.addEventListener('click', async () => {
@@ -3589,7 +3808,9 @@
             button.classList.remove('recording');
             window.removeEventListener('keydown', onKey, true);
             window.removeEventListener('pointerdown', onPointer, true);
+            cancelRecording = null;
         };
+        cancelRecording = stop;
         const onPointer = (event) => {
             if (event.target !== button) {
                 stop();
@@ -3702,7 +3923,7 @@
         bar.append(close);
         body.append(table);
         dialog.append(createElement('div', { class: 'sn-tn-head' }, 'Keyboard shortcuts for commands'), form, body, message, bar);
-        const say = (text, error = false) => { message.className = 'sn-tn-foot' + (error ? ' err' : ''); message.textContent = text; };
+        const say = (text, error = false) => { message.className = 'sn-tn-foot' + (error ? ' err' : ''); message.textContent = shownText(text); };
 
         const render = () => {
             table.replaceChildren();
@@ -3715,8 +3936,11 @@
                 const row = createElement('tr', { 'data-sn-tn-keys': keys });
                 const remove = createElement('button', { class: 'sn-tn-btn', type: 'button' }, 'Remove');
                 remove.addEventListener('click', async () => {
+                    const before = new Map(state.commandShortcuts);
                     state.commandShortcuts.delete(keys);
-                    say((await saveCommandShortcuts()) ? 'Removed ' + describeShortcut(keys) + '.' : 'Could not save the preference.', false);
+                    const saved = await saveCommandShortcuts();
+                    if (!saved) state.commandShortcuts = before;
+                    say(saved ? 'Removed ' + describeShortcut(keys) + '.' : 'Could not save the preference.', !saved);
                     render();
                 });
                 const cell = createElement('td');
@@ -3743,6 +3967,7 @@
      * @param {{ recordButton: HTMLElement, lineInput: HTMLInputElement, say: Function, render: Function }} ui
      */
     function recordShortcutKeys(line, { recordButton, lineInput, say, render }) {
+        if (state.recordingShortcut) return;
         state.recordingShortcut = true;
         recordButton.classList.add('recording');
         recordButton.textContent = 'Press the keys...';
@@ -3752,9 +3977,14 @@
             recordButton.classList.remove('recording');
             recordButton.textContent = 'Record keys';
             window.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('pointerdown', onPointer, true);
+            cancelRecording = null;
+        };
+        cancelRecording = stop;
+        const onPointer = (event) => {
+            if (event.target !== recordButton) { stop(); say('Recording canceled.'); }
         };
         const onKey = async (event) => {
-            if (!recordButton.isConnected) { stop(); return; }
             if (MODIFIER_CODE.test(event.code)) return;
             event.preventDefault();
             event.stopPropagation();
@@ -3782,6 +4012,7 @@
             render();
         };
         window.addEventListener('keydown', onKey, true);
+        window.addEventListener('pointerdown', onPointer, true);
     }
 
     /* ---------- Copy settings to another instance ----------
@@ -3883,26 +4114,26 @@
         const { preferences, errors } = parseSettings(text);
         if (errors.length) return { saved: 0, errors };
         const failed = [];
-        let saved = 0;
+        const stored = {}; // only what was saved applies: the rest would be gone on the next page
         for (const [name, value] of Object.entries(preferences)) {
             if (await writePreference(name, value)) {
-                saved++;
+                stored[name] = value;
             } else {
                 failed.push('Could not save ' + name + '.');
             }
         }
         const switches = { ...state.enabled, ...state.choices };
-        for (const [key, name] of Object.entries(SWITCH_PREFERENCES)) if (name in preferences) switches[key] = switchValue(key, preferences[name]);
-        for (const [key, { name }] of Object.entries(CHOICE_PREFERENCES)) if (name in preferences) switches[key] = preferences[name];
-        if (CONFIG.instanceLabelTextPreference in preferences) switches.labelText = preferences[CONFIG.instanceLabelTextPreference];
+        for (const [key, name] of Object.entries(SWITCH_PREFERENCES)) if (name in stored) switches[key] = switchValue(key, stored[name]);
+        for (const [key, { name }] of Object.entries(CHOICE_PREFERENCES)) if (name in stored) switches[key] = stored[name];
+        if (CONFIG.instanceLabelTextPreference in stored) switches.labelText = stored[CONFIG.instanceLabelTextPreference];
         applySwitches(switches);
         rememberSwitches();
-        if (CONFIG.customCommandsPreference in preferences) {
-            loadCustomCommands(preferences[CONFIG.customCommandsPreference]);
+        if (CONFIG.customCommandsPreference in stored) {
+            loadCustomCommands(stored[CONFIG.customCommandsPreference]);
             rebuildCommandIndex();
         }
-        if (CONFIG.commandShortcutsPreference in preferences) loadCommandShortcuts(preferences[CONFIG.commandShortcutsPreference]);
-        return { saved, errors: failed };
+        if (CONFIG.commandShortcutsPreference in stored) loadCommandShortcuts(stored[CONFIG.commandShortcutsPreference]);
+        return { saved: Object.keys(stored).length, errors: failed };
     }
 
     async function copySettings() {
@@ -3931,7 +4162,7 @@
             applyButton.disabled = false;
             if (errors.length) {
                 message.className = 'sn-tn-foot err';
-                message.textContent = errors.join(' | ');
+                message.textContent = shownText(errors.join(' | '));
                 return;
             }
             closePalette();
@@ -3956,12 +4187,21 @@
     const isDecorated = (node) => node.hasAttribute(CONFIG.decoratedMarker);
     const markDecorated = (node) => node.setAttribute(CONFIG.decoratedMarker, '1');
 
+    /** Keeps how to undo what was done to a node. */
+    const addUndo = (node, undo) => state.decorationUndo.push(Object.assign(undo, { node }));
+
     /** Records how to undo one decoration. */
     function registerUndo(node, undo) {
-        state.decorationUndo.push(() => {
+        addUndo(node, () => {
             undo();
             node.removeAttribute(CONFIG.decoratedMarker);
         });
+    }
+
+    /** Lists replace their rows on every refresh: lets go of the rows that are gone. */
+    const UNDO_PRUNE_AT = 200;
+    function pruneUndo() {
+        if (state.decorationUndo.length > UNDO_PRUNE_AT) state.decorationUndo = state.decorationUndo.filter(({ node }) => node.isConnected);
     }
 
     /** The hidden " | " that keeps a label's text "Label | name" in front of its pill. */
@@ -3980,14 +4220,24 @@
         return wrapper;
     }
 
-    /** Column names and table links on every classic list. Titles are matched by position. */
+    /**
+     * The title of a list: inside the element with the id of the list + "_list". A list without
+     * a title would shift the others, so the position is used only when there is one title each.
+     */
+    function listTitleOf(list, index, listCount) {
+        const own = list.listID ? document.getElementById(list.listID + '_list')?.querySelector('.navbar-title.list_title') : null;
+        if (own) return own;
+        const titles = document.getElementsByClassName('navbar-title list_title');
+        return titles.length === listCount ? titles[index] : null;
+    }
+
+    /** Column names and table links on every classic list. */
     function decorateLists() {
         if (typeof GlideLists2 === 'undefined') return;
-        const listTitles = document.getElementsByClassName('navbar-title list_title');
+        const lists = Object.values(GlideLists2).filter(Boolean);
 
-        Object.values(GlideLists2).forEach((list, index) => {
-            if (!list) return;
-            const title = listTitles[index];
+        lists.forEach((list, index) => {
+            const title = listTitleOf(list, index, lists.length);
             if (title && list.tableName && !isDecorated(title)) {
                 markDecorated(title);
                 const previousDisplay = title.style.display;
@@ -4043,7 +4293,7 @@
             suffix.append(createNamePill(fieldName));
             labelText.append(suffix);
             container.setAttribute('data-sn-tn-label', fieldName);
-            state.decorationUndo.push(() => {
+            addUndo(container, () => {
                 suffix.remove();
                 container.removeAttribute('data-sn-tn-label');
             });
@@ -4064,6 +4314,7 @@
 
     /** One pass over the page. Every step skips what is already decorated. */
     function decorateAll() {
+        pruneUndo();
         for (const [name, decorate] of [['label', decorateFormLabels], ['choice', decorateChoiceOptions], ['form', decorateFormHeader], ['code', decorateCodeCheck], ['list', decorateLists], ['log', decorateLogSources]]) {
             try {
                 decorate();
@@ -4112,13 +4363,18 @@
             if (!refs.length) continue;
             const box = logLinks(refs);
             if (target.tagName === 'TD') target.append(box); else target.after(box);
-            state.decorationUndo.push(() => { box.remove(); target.removeAttribute('data-sn-tn-log'); });
+            addUndo(target, () => { box.remove(); target.removeAttribute('data-sn-tn-log'); });
         }
     }
 
     function decoratePage() {
         state.decorationsActive = true;
         injectStyles();
+        // Here and not with the switch: "tn" shows the names without it.
+        if (!state.doubleClickBound) {
+            state.doubleClickBound = true;
+            bindFieldInfoOnDoubleClick();
+        }
         timed('technical names', decorateAll);
         if (state.timing.decoratedAt === null) {
             state.timing.decoratedAt = Math.round(performance.now());
@@ -4208,12 +4464,14 @@
         }
     }
 
+    /** The first element with this tag name, inside shadow roots too. Stops as soon as it is found. */
     function findDeep(root, tagName) {
-        let found = null;
-        forEachDeep(root, (element) => {
-            if (!found && element.tagName === tagName) found = element;
-        });
-        return found;
+        for (const element of root.querySelectorAll('*')) {
+            if (element.tagName === tagName) return element;
+            const inside = element.shadowRoot ? findDeep(element.shadowRoot, tagName) : null;
+            if (inside) return inside;
+        }
+        return null;
     }
 
     const hasSuffix = (text, value) => String(text ?? '').endsWith(CONFIG.separator + value);
@@ -4427,7 +4685,7 @@
     function workspaceNamesTick() {
         const names = state.workspaceNames;
         for (const element of names.elements) if (!element.isConnected) names.elements.delete(element);
-        for (const label of names.listLabels) if (!label.isConnected) names.listLabels.delete(label);
+        for (const labels of [names.fieldLabels, names.listLabels]) for (const label of labels) if (!label.isConnected) labels.delete(label);
         for (const style of names.listStyles) if (!style.isConnected) names.listStyles.delete(style);
         if (!workspaceNamesWanted() || uiContext() !== 'workspace') {
             if (names.active) removeWorkspaceDecorations();
@@ -4571,7 +4829,6 @@
         element.click();
     }
 
-    /** @returns {Promise<boolean>} true when the field got a value. */
     /** Workspace fields render when scrolled into view: bring one in and wait for its inner parts. */
     async function renderWorkspaceField(element) {
         if (findInside(element, (child) => child.tagName === 'INPUT' || child.tagName === 'TEXTAREA' || child.getAttribute?.('role') === 'combobox')) return;
@@ -4583,8 +4840,9 @@
     }
 
     /** A date in a Workspace date picker's format ("YYYY-MM-DD HH:mm:ss", "DD.MM.YYYY"...). */
-    const formatForPicker = (date, format) => formatDateLike(date, String(format || 'YYYY-MM-DD HH:mm:ss').replace(/YYYY/g, 'yyyy').replace(/DD/g, 'dd'));
+    const formatForPicker = (date, format) => formatDateLike(date, String(format || 'YYYY-MM-DD HH:mm:ss').replace(/YYYY/g, 'yyyy').replace(/D/g, 'd').replace(/A/g, 'a'));
 
+    /** @returns {Promise<boolean>} true when the field got a value. */
     async function fillWorkspaceField(element, { hoursAhead = 0 } = {}) {
         const tag = element.tagName;
         await renderWorkspaceField(element);
@@ -4756,13 +5014,13 @@
             const node = doc.createElement('button');
             node.type = 'button';
             node.setAttribute('data-iau-context', kind);
-            node.title = title;
+            node.title = shownText(title);
             const keyNode = doc.createElement('span');
             keyNode.className = 'iau-hc-key';
             keyNode.textContent = key;
             const valueNode = doc.createElement('span');
             valueNode.className = 'iau-hc-value';
-            valueNode.textContent = value;
+            valueNode.textContent = shownText(value);
             node.append(keyNode, valueNode);
             node.addEventListener('click', onClick);
             return node;
@@ -4784,8 +5042,8 @@
 
     /** Where the rows go: to the right of the search field, before the header icons. */
     function findHeaderSlot() {
-        const header = findDeep(document, 'SN-POLARIS-HEADER');
-        const root = header?.shadowRoot;
+        if (!state.header.element?.isConnected) state.header.element = findDeep(document, 'SN-POLARIS-HEADER');
+        const root = state.header.element?.shadowRoot;
         const controls = root?.querySelector('.polaris-header-controls');
         const utilities = controls?.querySelector('.utility-menu-container');
         if (!controls || !utilities) return null;
@@ -4845,13 +5103,17 @@
             return;
         }
         try {
+            // Counted from the request, not the answer: a request that fails waits its turn too.
+            state.header.loadedAt = Date.now();
             state.header.loading = loadHeaderContext();
             const data = await state.header.loading;
-            state.header.loadedAt = Date.now();
+            state.header.warned = false;
             // An answer from before a switch: the queued load brings the new one.
             if (!state.header.reloadQueued) acceptContext(data);
         } catch (error) {
-            log.warn('Could not load the scope and update set for the header', error);
+            // Once until it works again: offline, every retry would fill the console.
+            if (!state.header.warned) log.warn('Could not load the scope and update set for the header', error);
+            state.header.warned = true;
         } finally {
             state.header.loading = null;
         }
@@ -4898,7 +5160,7 @@
     function onContextChangedElsewhere() {
         if (IS_NEXT_TOP) reloadContextNow();
         const label = state.palette?.dialog.getAttribute('aria-label');
-        if (label === UPDATE_SET_PICKER_LABEL || label === SCOPE_PICKER_LABEL) state.palette.view?.refresh();
+        if (label === UPDATE_SET_PICKER_LABEL || label === SCOPE_PICKER_LABEL) state.palette.view?.reload();
         else if (label === CONTEXT_STATUS_LABEL) showStatusView();
     }
 
@@ -4919,7 +5181,7 @@
 
     function headerContextTick() {
         if (document.hidden || state.sessionEnded) return;
-        if (Date.now() - state.header.loadedAt > CONFIG.headerRefreshMs) {
+        if (!state.header.loading && Date.now() - state.header.loadedAt > CONFIG.headerRefreshMs) {
             refreshHeaderContext();
         } else {
             placeHeaderContext(); // the header re-renders on navigation: put the buttons back
@@ -4928,11 +5190,11 @@
 
     function syncHeaderContext() {
         if (featureOn('headerContext') && !state.header.timer) {
-            state.header.timer = window.setInterval(headerContextTick, 1000);
+            state.header.timer = startTicker('header scope and update set', headerContextTick, 1000);
             state.header.loadedAt = 0;
             refreshHeaderContext();
         } else if (!featureOn('headerContext') && state.header.timer) {
-            window.clearInterval(state.header.timer);
+            stopTicker(state.header.timer);
             state.header.timer = 0;
             removeHeaderContext();
         }
@@ -4948,6 +5210,17 @@
     const headerReloadNote = () => (IS_NEXT_TOP || isInsideNextShell() || uiContext() === 'portal' ? '' : ' Reload to refresh the header.');
 
     /**
+     * The top window keeps the version it started with while its pages move on after an upgrade.
+     * Says so once per top window; the reload is left to the user, who may have unsaved work.
+     */
+    function noticeOtherVersion(top) {
+        const running = top.InstanceAdminUtilities.version;
+        if (!running || running === CONFIG.version || top.__iauVersionNotice) return;
+        top.__iauVersionNotice = true;
+        showToast('Instance Administrator Utilities was updated: this browser tab uses ' + running + ' and ' + CONFIG.version + '. Save your work, then reload the browser tab.');
+    }
+
+    /**
      * Loads this script into the Next Experience top window, once. That window survives
      * moving into Workspaces, so the palette, the header display and the Workspace technical
      * names keep working there. Not done in the ATF runner or in UI16 (top is not /now/).
@@ -4956,7 +5229,11 @@
         if (IS_NEXT_TOP || window === top || !OWN_SCRIPT_URL) return;
         try {
             if (top.location.origin !== window.location.origin || !top.location.pathname.startsWith('/now/')) return;
-            if (top.InstanceAdminUtilities || top.__iauPaletteLoaded || top.document.querySelector('script[data-iau-top]')) return;
+            if (top.InstanceAdminUtilities) {
+                noticeOtherVersion(top);
+                return;
+            }
+            if (top.__iauPaletteLoaded || top.document.querySelector('script[data-iau-top]')) return;
             const script = top.document.createElement('script');
             script.src = OWN_SCRIPT_URL;
             script.async = true;
@@ -5006,8 +5283,8 @@
     /** A recent record of the referenced table (active users for sys_user). */
     async function randomReference(table) {
         const query = (table === 'sys_user' ? 'active=true^' : '') + 'ORDERBYDESCsys_updated_on';
-        const rows = await requestJson(('/api/now/table/' + encodeURIComponent(table) + '?' + new URLSearchParams({ sysparm_query: query, sysparm_fields: 'sys_id', sysparm_limit: '25' })));
-        return rows?.length ? pickRandom(rows).sys_id : '';
+        const rows = asList(await requestJson(('/api/now/table/' + encodeURIComponent(table) + '?' + new URLSearchParams({ sysparm_query: query, sysparm_fields: 'sys_id', sysparm_limit: '25' }))));
+        return rows.length ? pickRandom(rows).sys_id : '';
     }
 
     /** Empty, visible, editable mandatory fields, in form order. */
@@ -5096,6 +5373,27 @@
         for (const name of emptyMandatoryFields(form, win)) skipped.add(name);
         for (const name of skipped) filled.delete(name);
         return { filled: [...filled], skipped: [...skipped] };
+    }
+
+    /** field.info: the details of a field of the form on this page, whatever kind of form it is. */
+    async function showFieldInfoHere(fieldName) {
+        const missing = (message) => state.palette?.view?.showError(message);
+        const context = uiContext();
+        if (context === 'portal') {
+            if (!(await showPortalFieldInfo(fieldName))) missing('No field "' + fieldName + '" on this page.');
+            return;
+        }
+        if (context === 'workspace') {
+            const fields = [];
+            forEachDeep(document, (element) => { if (element.getAttribute('context') === 'form' && element.getAttribute('name') === fieldName) fields.push(element); });
+            // Other record tabs stay in the page, hidden.
+            const field = fields.find((element) => element.getClientRects().length > 0) ?? fields[0];
+            if (field) await showWorkspaceFieldInfo(field);
+            else missing('No field "' + fieldName + '" on this form.');
+            return;
+        }
+        if (findFormWindow()?.g_form) await showFieldInfo(fieldName);
+        else missing('Open a form first.');
     }
 
     /**
@@ -5189,7 +5487,7 @@
         const close = createElement('button', { class: 'sn-tn-btn primary', type: 'button' }, 'Close');
         bar.append(copyButton, close);
         dialog.append(bar);
-        copyButton.addEventListener('click', () => copyText(fieldName).then(() => showToast(('Copied ' + fieldName))));
+        copyButton.addEventListener('click', () => copyText(fieldName).then((copied) => showToast(copied ? 'Copied ' + fieldName : 'Copy was blocked by the browser.')));
         close.addEventListener('click', closePalette);
         close.focus();
 
@@ -5402,6 +5700,10 @@
     function decoratePortalForms(forms) {
         const explicit = Array.isArray(forms);
         const list = explicit ? forms : portalForms();
+        const names = state.portalNames;
+        for (const label of names.labels) if (!label.isConnected) names.labels.delete(label);
+        // Portals change page without reloading: forms that are gone need no names taken back.
+        if (!explicit) names.fields = names.fields.filter((item) => list.includes(item.form));
         const labelsDrawn = explicit || Boolean(document.querySelector('[id^="sp_field_label_"], label.field-label'));
         let changed = 0;
         for (const form of list) {
@@ -5744,7 +6046,7 @@
     }
 
     /** The switch, or what "tn" chose on this page. */
-    const portalNamesWanted = () => state.portalNames.override ?? featureOn('portal');
+    const portalNamesWanted = () => state.enabled.app && (state.portalNames.override ?? state.enabled.portal);
 
     /** The portal form that has a field, and the field. */
     function findPortalField(name) {
@@ -5825,8 +6127,13 @@
     /** A date in the user's format ("dd.MM.yyyy", "MM/dd/yyyy HH:mm:ss"...), with the common tokens. */
     function formatDateLike(date, format) {
         const pad = (number) => String(number).padStart(2, '0');
-        const tokens = { yyyy: String(date.getFullYear()), MM: pad(date.getMonth() + 1), dd: pad(date.getDate()), HH: pad(date.getHours()), mm: pad(date.getMinutes()), ss: pad(date.getSeconds()) };
-        return String(format).replace(/yyyy|MM|dd|HH|mm|ss/g, (token) => tokens[token]);
+        const hours = date.getHours();
+        const hours12 = hours % 12 || 12;
+        const tokens = {
+            yyyy: String(date.getFullYear()), yy: pad(date.getFullYear() % 100), MM: pad(date.getMonth() + 1), M: String(date.getMonth() + 1), dd: pad(date.getDate()), d: String(date.getDate()),
+            HH: pad(hours), H: String(hours), hh: pad(hours12), h: String(hours12), mm: pad(date.getMinutes()), ss: pad(date.getSeconds()), a: hours < 12 ? 'AM' : 'PM'
+        };
+        return String(format).replace(/yyyy|yy|MM|M|dd|d|HH|H|hh|h|mm|ss|a/g, (token) => tokens[token]);
     }
 
     /**
@@ -6093,7 +6400,7 @@
             if (caption && count !== null && !caption.querySelector('[data-sn-tn-count]')) {
                 const badge = createElement('span', { class: 'sn-tn-pill', 'data-sn-tn-count': '1' }, String(count));
                 caption.append(badge);
-                state.decorationUndo.push(() => badge.remove());
+                addUndo(badge, () => badge.remove());
             }
         }));
     }
@@ -6131,7 +6438,7 @@
             ]);
             if (!body.isConnected) return;
             const itemTable = item?.sys_class_name || 'sc_cat_item';
-            head.textContent = 'Catalog item ' + (item?.name ?? itemId);
+            head.textContent = shownText('Catalog item ' + (item?.name ?? itemId));
             const setTitle = new Map((sets ?? []).map((row) => [row.variable_set, row['variable_set.title'] || row.variable_set]));
             const table = createElement('table', { class: 'sn-tn-table' });
             const addRow = (kind, label, detail, id, recordTable, inactive) => {
@@ -6154,7 +6461,7 @@
             const counts = createElement('div', { class: 'sn-tn-muted', style: 'margin-top:8px' }, (variables?.length ?? 0) + ' variables, ' + (scripts?.length ?? 0) + ' client scripts, ' + (policies?.length ?? 0) + ' UI policies. Inactive ones are dimmed.');
             body.append(counts);
         } catch (error) {
-            body.textContent = 'Could not read the item: ' + error.message;
+            body.textContent = shownText('Could not read the item: ' + error.message);
         }
     }
 
@@ -6210,7 +6517,7 @@
         parts.addLink('Open in the Classic UI', '/' + table + '.do?sys_id=' + sysId);
         const copy = createElement('button', { class: 'sn-tn-btn', type: 'button' }, 'Copy sys_id');
         parts.addAction(copy);
-        copy.addEventListener('click', () => copyText(sysId).then(() => showToast('Copied sys_id: ' + sysId)));
+        copy.addEventListener('click', () => copyText(sysId).then((copied) => showToast(copied ? 'Copied sys_id: ' + sysId : 'Copy was blocked by the browser.')));
         try {
             const params = new URLSearchParams({ sysparm_display_value: 'all', sysparm_exclude_reference_link: 'true', sysparm_fields: RECORD_INFO_FIELDS.join(',') });
             const record = await requestJson('/api/now/table/' + encodeURIComponent(table) + '/' + sysId + '?' + params);
@@ -6281,7 +6588,12 @@
         await renderAccessCheck(body, { table, sysId, user, operation: operationSelect.value, field });
     }
 
+    /** The last check asked for in each dialog: a slower one before it must not replace its answer. */
+    const latestAccessCheck = new WeakMap();
+
     async function renderAccessCheck(body, input) {
+        latestAccessCheck.set(body, input);
+        const outdated = () => !body.isConnected || latestAccessCheck.get(body) !== input;
         body.replaceChildren(createElement('p', { class: 'sn-tn-muted' }, 'Checking...'));
         if (input.field && !TABLE_NAME_PATTERN.test(input.field)) {
             body.replaceChildren(createElement('p', { class: 'sn-tn-foot err' }, 'The field name is not valid.'));
@@ -6295,10 +6607,10 @@
         try {
             result = await requestJson(CONFIG.restBase + '/access?' + params);
         } catch (error) {
-            if (body.isConnected) body.replaceChildren(createElement('p', { class: 'sn-tn-foot err' }, 'Could not check access: ' + error.message));
+            if (!outdated()) body.replaceChildren(createElement('p', { class: 'sn-tn-foot err' }, 'Could not check access: ' + error.message));
             return;
         }
-        if (!body.isConnected) return;
+        if (outdated()) return;
         const summary = createElement('table', { class: 'sn-tn-table', 'data-sn-tn-access-summary': '' });
         const addRow = (label, value, verdict) => {
             const row = createElement('tr');
@@ -6316,6 +6628,8 @@
             addRow('The platform says (you)', 'record: ' + said(result.actual.record) + (result.actual.field === undefined || result.actual.field === null ? '' : ', field: ' + said(result.actual.field)));
         }
         const parts = [summary];
+        // What the check leaves out, in the server's words: before the ACLs, because it limits the verdict.
+        for (const note of asList(result.notes)) parts.push(createElement('p', { class: 'sn-tn-foot', 'data-sn-tn-access-note': '' }, String(note)));
 
         const used = new Set([...result.record.allowAcls, ...result.record.denyAcls, ...(result.field_level ? [...result.field_level.allowAcls, ...result.field_level.denyAcls] : [])]);
         const acls = createElement('table', { class: 'sn-tn-table', 'data-sn-tn-acls': '' });
@@ -6361,14 +6675,18 @@
      * recorded keys). The server checks its own part again; this is the browser's part.
      */
 
-    /** Commands that wait for the policy: they act as somebody else, run code or go around a form's controls. */
+    /** Off in regulated mode: they act as somebody else, run code or go around a form's controls. */
     const GUARDED_COMMANDS = new Set(['script', 'imp', 'imp.group', 'fill', 'form.show', 'form.edit', 'form.nomand', 'form.set', 'elevate']);
+    /** Allowed in regulated mode, but only with an audit entry. */
+    const AUDITED_COMMANDS = new Set(['list.copy', 'attach.paste', 'domain', 'tx.cancel']);
+    /** Regulated, or not known yet: then the strict rule counts. */
+    const auditMustSucceed = () => !state.server.loaded || state.server.policy.regulated;
 
     /** Why the policy stops a command, or null. */
     function policyProblem(cmd) {
         const { loaded, policy } = state.server;
         if (policy.disabledCommands.includes(cmd)) return cmd + ' is turned off by the administrator' + (policy.regulated ? ' (regulated mode).' : '.');
-        if (!loaded && GUARDED_COMMANDS.has(cmd)) return cmd + ' waits for the policy of this instance. Try again in a moment.';
+        if (!loaded && (GUARDED_COMMANDS.has(cmd) || AUDITED_COMMANDS.has(cmd))) return cmd + ' waits for the policy of this instance. Try again in a moment.';
         return null;
     }
 
@@ -6382,7 +6700,7 @@
             await requestJson(CONFIG.restBase + '/audit', { method: 'POST', body: { action, ...entry } });
             return true;
         } catch (error) {
-            if (!state.server.policy.regulated) {
+            if (!auditMustSucceed()) {
                 log.warn('Not written to the audit log: ' + action, error);
                 return true;
             }
@@ -6609,9 +6927,9 @@
             if (!cell) return;
             event.preventDefault();
             event.stopPropagation();
-            const text = (cell.innerText ?? cell.textContent ?? '').trim();
+            const text = cellText(cell).trim();
             if (!text || text === '(empty)') { showToast('That cell is empty.'); return; }
-            copyText(text).then((copied) => showToast(copied ? 'Copied ' + (text.length > 60 ? text.slice(0, 57) + '...' : text) : 'Copy was blocked by the browser.'));
+            copyText(text).then((copied) => showToast(copied ? 'Copied ' + shortText(text, 60) : 'Copy was blocked by the browser.'));
         };
         const style = doc.createElement('style');
         style.textContent = 'table.list_table>tbody>tr[sys_id]>td.vt,table.list_table>tbody>tr[sys_id]>td.vt a{cursor:copy!important}';
@@ -6695,7 +7013,7 @@
                 showToast('Attached ' + fileName + '. Reload the form to see it there.');
             } catch (error) {
                 attach.disabled = false;
-                status.textContent = 'Not attached: ' + error.message;
+                status.textContent = shownText('Not attached: ' + error.message);
             }
         });
         target.focus();
@@ -6734,10 +7052,10 @@
                             image.addEventListener('load', () => URL.revokeObjectURL(image.src), { once: true });
                             shown.replaceChildren(image);
                         } else {
-                            shown.replaceChildren(createElement('pre', { class: 'sn-tn-diff', style: 'max-height:none' }, content.slice(0, ATTACHMENT_TEXT_CHARS) + (content.length > ATTACHMENT_TEXT_CHARS ? '\n... (the first ' + ATTACHMENT_TEXT_CHARS + ' characters)' : '')));
+                            shown.replaceChildren(createElement('pre', { class: 'sn-tn-diff', style: 'max-height:none' }, shortText(content, ATTACHMENT_TEXT_CHARS, '\n... (the first ' + ATTACHMENT_TEXT_CHARS + ' characters)')));
                         }
                     } catch (error) {
-                        if (mine === latest) shown.textContent = 'No preview: ' + error.message;
+                        if (mine === latest) shown.textContent = shownText('No preview: ' + error.message);
                     }
                 });
                 action.append(show);
@@ -6798,7 +7116,7 @@
                 showToast(field + ' is now ' + (saved.display_value || saved.value || '(empty)') + (saved.value === wanted ? '' : ' (changed by the server)') + '. Reload the form before you save it.');
             } catch (error) {
                 save.disabled = false;
-                status.textContent = 'Not saved: ' + error.message;
+                status.textContent = shownText('Not saved: ' + error.message);
             }
         });
         input.focus();
@@ -6836,17 +7154,40 @@
         }
         const form = findAnyForm()?.form;
         const values = {};
+        let readOnly = [];
         if (form) {
-            for (const name of formFieldNames(form)) {
+            // A name with a dot shows a field of another record: a new form cannot take it.
+            const names = formFieldNames(form).filter((name) => !name.includes('.'));
+            readOnly = readOnlyFields(form, names);
+            for (const name of names) {
+                if (readOnly.includes(name)) continue;
                 try { values[name] = form.getValue(name); } catch { /* a field without a value */ }
             }
         } else {
             Object.assign(values, await requestJson('/api/now/table/' + context.table + '/' + context.sys_id + '?sysparm_exclude_reference_link=true'));
         }
         const { url, copied, left } = copyRecordUrl(context.table, values);
+        const skipped = readOnly.filter((name) => !NOT_COPIED_PATTERN.test(name));
         closePalette();
         navigateTo(url, { inNewTab });
-        showToast('A new ' + context.table + ' form with ' + copied.length + ' value' + (copied.length === 1 ? '' : 's') + '. Nothing is saved until you submit it.' + (left.length ? ' Left out (too long or with line breaks): ' + left.join(', ') + '.' : ''));
+        showToast('A new ' + context.table + ' form with ' + copied.length + ' value' + (copied.length === 1 ? '' : 's') + '. Nothing is saved until you submit it.'
+            + (left.length ? ' Left out (too long or with line breaks): ' + left.join(', ') + '.' : '')
+            + (skipped.length ? ' Left out (read-only): ' + skipped.join(', ') + '.' : ''));
+    }
+
+    /**
+     * The fields the form does not let this user change. None when that is all of them: a closed
+     * record is read-only as a whole, which says nothing about a new one.
+     */
+    function readOnlyFields(form, names) {
+        const found = names.filter((name) => {
+            try {
+                return Boolean(typeof form.isDisabled === 'function' ? form.isDisabled(name) : form.isReadOnly(name));
+            } catch {
+                return false;
+            }
+        });
+        return names.some((name) => !found.includes(name) && !NOT_COPIED_PATTERN.test(name)) ? found : [];
     }
 
     /* ---------- Live log of field changes (form.log) and g_scratchpad ---------- */
@@ -6877,7 +7218,7 @@
     /** What changed between two snapshots, as lines: "state: 1 -> 2", "impact: now mandatory". */
     function snapshotChanges(before, now) {
         const lines = [];
-        const quoted = (value) => (value === '' ? '(empty)' : value.length > 80 ? value.slice(0, 77) + '...' : value);
+        const quoted = (value) => (value === '' ? '(empty)' : shortText(value, 80));
         for (const [name, current] of now) {
             const old = before.get(name);
             if (!old) continue;
@@ -6891,7 +7232,7 @@
 
     let formLogTimer = 0;
     function stopFormLog() {
-        window.clearInterval(formLogTimer);
+        stopTicker(formLogTimer);
         formLogTimer = 0;
         document.getElementById(FORM_LOG_ID)?.remove();
     }
@@ -6917,7 +7258,7 @@
         copy.addEventListener('click', () => copyText([...list.children].map((item) => item.textContent).join('\n')).then((copied) => showToast(copied ? 'Copied the log.' : 'Copy was blocked by the browser.')));
         let form = found.form;
         let before = formSnapshot(form);
-        formLogTimer = window.setInterval(() => {
+        formLogTimer = startTicker('form.log', () => {
             let lines;
             const current = findAnyForm()?.form;
             if (!current) return; // the form is reloading
@@ -7115,7 +7456,7 @@
                 add.disabled = false;
                 parts.addRow('Error', error.message);
             }
-        }, { once: true });
+        });
     }
 
     /* ---------- Compare versions (diff) ----------
@@ -7207,21 +7548,24 @@
         }
         // Start with the newest version that is not the current one.
         const first = versions.find((version) => !isCurrentVersion(version)) ?? versions[0];
+        let latestPick = 0;
         await pick(parts.table.querySelector('[data-sn-tn-version="' + first.sys_id + '"]'), first);
 
         async function pick(row, version) {
+            const mine = ++latestPick; // an older version that answers later must not replace this one
+            const outdated = () => mine !== latestPick || !changes.isConnected;
             for (const other of parts.table.querySelectorAll('.sn-tn-picked')) other.classList.remove('sn-tn-picked');
             row?.classList.add('sn-tn-picked');
             changes.replaceChildren(createElement('p', { class: 'sn-tn-muted' }, 'Comparing...'));
             let values;
             try {
-                const [full] = await requestJson('/api/now/table/sys_update_version?' + new URLSearchParams({ sysparm_query: 'sys_id=' + version.sys_id, sysparm_fields: 'payload', sysparm_limit: '1', sysparm_display_value: 'false' }));
+                const [full] = await queryTable('sys_update_version', 'sys_id=' + version.sys_id, 'payload', 1, true);
                 values = parseVersionPayload(full?.payload);
             } catch (error) {
-                changes.replaceChildren(createElement('p', { class: 'sn-tn-foot err' }, 'Could not read the version: ' + error.message));
+                if (!outdated()) changes.replaceChildren(createElement('p', { class: 'sn-tn-foot err' }, 'Could not read the version: ' + error.message));
                 return;
             }
-            if (!changes.isConnected) return;
+            if (outdated()) return;
             const open = createElement('a', { href: versionCompareUrl(version.sys_id), target: '_blank', rel: 'noopener' }, 'Open in the platform compare');
             if (!values) {
                 changes.replaceChildren(createElement('p', { class: 'sn-tn-foot' }, 'This version has no field values to compare. '), open);
@@ -7410,14 +7754,14 @@
         const found = findList();
         if (!found) {
             state.palette?.view?.showError('Open a classic list first.');
-            return;
+            return undefined;
         }
         const { ids, selected } = listSysIds(found);
         if (!ids.length) {
             state.palette?.view?.showError('The list shows no records.');
-            return;
+            return undefined;
         }
-        copyText(ids.join(',')).then((copied) => {
+        return copyText(ids.join(',')).then((copied) => {
             closePalette();
             showToast(copied ? 'Copied ' + ids.length + ' sys_id' + (ids.length === 1 ? '' : 's') + (selected ? ' of the selected rows.' : ' (every row on this page; select rows to copy only those).') : 'Copy was blocked by the browser.');
         });
@@ -7530,9 +7874,30 @@
     /* ---------- Copy list cells (list.copy) ----------
      * The rows of this page of the list (or the selected rows) as TSV for spreadsheets, CSV or a
      * Markdown table. Options: "csv", "md", "labels" (column labels in place of field names),
-     * "id" (a sys_id column), and field names to copy only those columns.
+     * "id" (a sys_id column), "all" (every record of the list's filter, read from the server),
+     * and field names to copy only those columns.
      */
     const LIST_COPY_FORMATS = Object.freeze(['tsv', 'csv', 'md']);
+    const LIST_COPY_ALL_LIMIT = 5000;
+    const LIST_COPY_PAGE_SIZE = 500;
+
+    /** What the app itself puts inside list cells. */
+    const OWN_CELL_CONTENT = '[data-sn-tn-loglinks], .sn-tn-colname, .sn-tn-tablelink, .iau-ua-link';
+
+    /** The text of a list cell as ServiceNow shows it, without the app's own links. */
+    function cellText(cell) {
+        if (!cell.querySelector?.(OWN_CELL_CONTENT)) return cell.innerText ?? cell.textContent ?? '';
+        const copy = cell.cloneNode(true);
+        copy.querySelectorAll(OWN_CELL_CONTENT).forEach((node) => node.remove());
+        return copy.textContent ?? '';
+    }
+
+    /**
+     * A cell that a spreadsheet would run as a formula gets a "'" in front, so it stays text: the
+     * values come from records that anybody may have written. Plain signed numbers stay numbers.
+     * Quotes at the start count too: a paste of tab-separated text drops them.
+     */
+    const spreadsheetSafe = (value) => (/^"*[=+\-@\t\r]/.test(value) && !/^[+-]?\d+(?:[.,]\d+)*$/.test(value) ? "'" + value : value);
 
     /** The list's columns and rows as text, read from the page. */
     function listCells(found, { selectedOnly = true } = {}) {
@@ -7552,7 +7917,7 @@
             .map((row) => ({
                 sysId: row.getAttribute('sys_id'),
                 cells: [...row.children].map((cell) => {
-                    const text = (cell.innerText ?? cell.textContent ?? '').replace(/\s+/g, ' ').trim();
+                    const text = cellText(cell).replace(/\s+/g, ' ').trim();
                     return text === '(empty)' ? '' : text;
                 })
             }));
@@ -7574,17 +7939,32 @@
             return cells;
         });
         if (format === 'csv') {
-            const quote = (value) => (/[",\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value);
-            return [head, ...body].map((cells) => cells.map(quote).join(',')).join('\n');
+            const quote = (value) => (/[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value);
+            return [head, ...body].map((cells) => cells.map((value) => quote(spreadsheetSafe(value))).join(',')).join('\n');
         }
         if (format === 'md') {
             const cell = (value) => value.replace(/\|/g, '\\|');
             return ['| ' + head.map(cell).join(' | ') + ' |', '|' + head.map(() => ' --- ').join('|') + '|', ...body.map((cells) => '| ' + cells.map(cell).join(' | ') + ' |')].join('\n');
         }
-        return [head, ...body].map((cells) => cells.map((value) => value.replace(/\t/g, ' ')).join('\t')).join('\n');
+        return [head, ...body].map((cells) => cells.map((value) => spreadsheetSafe(value).replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
     }
 
-    function copyListCells(args = []) {
+    const rowCount = (count) => count.toLocaleString() + ' row' + (count === 1 ? '' : 's');
+
+    /**
+     * Copies list data and writes the audit entry. Regulated: no entry, no copy. Otherwise the
+     * copy comes first, while the key press still allows it.
+     * @returns {Promise<boolean|null>} whether it was copied; null when the audit log stopped it
+     */
+    async function copyWithAudit(text, entry) {
+        const auditFirst = auditMustSucceed();
+        if (auditFirst && !(await audited('list.copy', entry))) return null;
+        const copied = await copyText(text);
+        if (copied && !auditFirst) audited('list.copy', entry); // never rejects: it warns by itself
+        return copied;
+    }
+
+    async function copyListCells(args = []) {
         const found = findList();
         const data = found && listCells(found);
         if (!data) {
@@ -7593,7 +7973,7 @@
         }
         const words = args.map((arg) => arg.toLowerCase());
         const format = LIST_COPY_FORMATS.find((name) => words.includes(name)) ?? 'tsv';
-        const fields = words.filter((word) => !LIST_COPY_FORMATS.includes(word) && word !== 'labels' && word !== 'id');
+        const fields = words.filter((word) => !LIST_COPY_FORMATS.includes(word) && !['labels', 'id', 'all'].includes(word));
         const unknown = fields.filter((field) => !data.columns.some((column) => column.name === field));
         if (unknown.length) {
             state.palette?.view?.showError('Not a column of this list: ' + unknown.join(', ') + '. Columns: ' + data.columns.map((column) => column.name).join(', '));
@@ -7603,15 +7983,125 @@
             state.palette?.view?.showError('The list shows no records.');
             return;
         }
-        const text = formatListCells(data, { format, labels: words.includes('labels'), withId: words.includes('id'), fields });
+        const options = { format, labels: words.includes('labels'), withId: words.includes('id'), fields };
+        if (words.includes('all')) {
+            await copyEveryRecord(found.list, data.columns, options);
+            return;
+        }
         const entry = { table: found.list.tableName ?? '', label: format.toUpperCase(), details: data.rows.length + ' rows' };
-        // Regulated: no entry, no copy. Otherwise the copy comes first, while the key press still allows it.
-        const before = state.server.policy.regulated ? audited('list.copy', entry) : Promise.resolve(true);
-        before.then((allowed) => (allowed ? copyText(text) : null)).then((copied) => {
+        const copied = await copyWithAudit(formatListCells(data, options), entry);
+        if (copied === null) return;
+        closePalette();
+        showToast(copied ? 'Copied ' + rowCount(data.rows.length) + ' as ' + format.toUpperCase() + (data.selected ? ' (the selected rows).' : ' (this page of the list).') : 'Copy was blocked by the browser.');
+    }
+
+    /**
+     * The whole filter of a list, its order and any fixed condition included. The shown query
+     * leaves those out, so it is no replacement: it could find records the list never shows.
+     * @returns {string|null} null when the list does not tell
+     */
+    function fullListQuery(list) {
+        try {
+            const query = list.getQuery({ all: true });
+            return typeof query === 'string' ? query : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the records of a query page by page, with display values.
+     * @param {string[]} fields
+     * @param {(done: number, total: number|null) => boolean} goOn Told after each page; false stops.
+     * @returns {Promise<{ records: object[], total: number|null }|null>} null when it was stopped
+     */
+    async function readEveryRecord(table, query, fields, goOn) {
+        const parts = splitQuery(query).filter((part) => !part.startsWith('GROUPBY'));
+        const total = await countRecords(table, parts.filter((part) => !part.startsWith('ORDERBY')).join('^'));
+        if (!goOn(0, total)) return null;
+        // The sys_id last: records with the same value would change places between two pages.
+        const ordered = [...parts, 'ORDERBYsys_id'].join('^');
+        const records = new Map();
+        const end = Math.min(total ?? LIST_COPY_ALL_LIMIT, LIST_COPY_ALL_LIMIT);
+        for (let offset = 0; offset < end; offset += LIST_COPY_PAGE_SIZE) {
+            const params = new URLSearchParams({
+                sysparm_query: ordered,
+                sysparm_fields: ['sys_id', ...fields].join(','),
+                sysparm_limit: String(Math.min(LIST_COPY_PAGE_SIZE, end - offset)),
+                sysparm_offset: String(offset),
+                sysparm_display_value: 'true',
+                sysparm_exclude_reference_link: 'true',
+                sysparm_suppress_pagination_header: 'true'
+            });
+            const page = asList(await requestJson('/api/now/table/' + encodeURIComponent(table) + '?' + params));
+            for (const record of page) records.set(record.sys_id, record);
+            if (!goOn(records.size, total)) return null;
+            // A short page is no end: records this user may not read are left out of it.
+            if (total === null && !page.length) break;
+        }
+        return { records: [...records.values()], total };
+    }
+
+    /**
+     * list.copy all: reads the records of the list's filter, then offers a Copy button (reading
+     * takes longer than a browser lets a key press copy). Closing the dialog stops the reading.
+     */
+    async function copyEveryRecord(list, columns, options) {
+        const table = (typeof list.getTableName === 'function' ? list.getTableName() : list.tableName) ?? '';
+        if (!TABLE_NAME_PATTERN.test(table)) {
+            state.palette?.view?.showError('The table of this list is not known.');
+            return;
+        }
+        const query = fullListQuery(list);
+        if (query === null) {
+            state.palette?.view?.showError('This list does not tell its whole filter, so "all" could copy other records than it shows. Use list.copy without "all" on each page.');
+            return;
+        }
+        const chosen = options.fields.length ? columns.filter((column) => options.fields.includes(column.name)) : columns;
+        const { dialog, addAction } = showDetailsDialog('Copy every record', 'Copy the records of this list · ' + table);
+        const status = createElement('p', { 'data-sn-tn-copy-all': table, 'aria-live': 'polite' }, 'Reading the records...');
+        dialog.querySelector('.sn-tn-body').replaceChildren(status);
+        const say = (text) => { status.textContent = shownText(text); };
+        const isOpen = () => status.isConnected && state.palette?.dialog === dialog;
+        let result;
+        try {
+            result = await readEveryRecord(table, query, chosen.map((column) => column.name), (done, total) => {
+                if (isOpen() && total !== null) say('Read ' + done.toLocaleString() + ' of ' + Math.min(total, LIST_COPY_ALL_LIMIT).toLocaleString() + ' records. Close stops it.');
+                return isOpen();
+            });
+        } catch (error) {
+            say('Could not read the records: ' + error.message);
+            return;
+        }
+        if (!result) return;
+        const { records, total } = result;
+        if (!records.length) {
+            say('The filter of this list has no records you may read.');
+            return;
+        }
+        const text = formatListCells({
+            columns: chosen.map((column, index) => ({ ...column, index })),
+            rows: records.map((record) => ({ sysId: record.sys_id, cells: chosen.map(({ name }) => String(record[name] ?? '').replace(/\s+/g, ' ').trim()) }))
+        }, options);
+        const capped = total === null ? records.length >= LIST_COPY_ALL_LIMIT : total > LIST_COPY_ALL_LIMIT;
+        const asked = total === null ? records.length : Math.min(total, LIST_COPY_ALL_LIMIT);
+        say(rowCount(records.length) + ' ready as ' + options.format.toUpperCase() + '.'
+            + (capped ? ' Only the first ' + LIST_COPY_ALL_LIMIT.toLocaleString() + (total === null ? '' : ' of ' + total.toLocaleString()) + ' records are included: filter the list for the others.' : '')
+            + (records.length < asked ? ' ' + (asked - records.length).toLocaleString() + ' are missing: you may not read them, or they changed meanwhile.' : ''));
+        const copy = createElement('button', { class: 'sn-tn-btn primary', type: 'button', 'data-sn-tn-copy-all-now': '' }, 'Copy ' + rowCount(records.length));
+        addAction(copy);
+        copy.focus();
+        copy.addEventListener('click', async () => {
+            copy.disabled = true;
+            const copied = await copyWithAudit(text, { table, label: options.format.toUpperCase(), details: records.length + ' rows (every record of the filter)' });
+            copy.disabled = false;
             if (copied === null) return;
-            if (copied && !state.server.policy.regulated) audited('list.copy', entry);
+            if (!copied) {
+                say('Copy was blocked by the browser. Select Copy again.');
+                return;
+            }
             closePalette();
-            showToast(copied ? 'Copied ' + data.rows.length + ' row' + (data.rows.length === 1 ? '' : 's') + ' as ' + format.toUpperCase() + (data.selected ? ' (the selected rows).' : ' (this page of the list).') : 'Copy was blocked by the browser.');
+            showToast('Copied ' + rowCount(records.length) + ' as ' + options.format.toUpperCase() + (capped ? ' (the first ' + LIST_COPY_ALL_LIMIT.toLocaleString() + ' records of the filter).' : ' (every record of the filter).'));
         });
     }
 
@@ -7621,7 +8111,7 @@
     const QUERY_OPERATORS = Object.freeze([
         ['NOT LIKE', 'does not contain'], ['NOT IN', 'is not one of'], ['NSAMEAS', 'is not the same as'], ['ISNOTEMPTY', 'is not empty'],
         ['ISEMPTY', 'is empty'], ['EMPTYSTRING', 'is an empty string'], ['ANYTHING', 'is anything'], ['STARTSWITH', 'starts with'],
-        ['ENDSWITH', 'ends with'], ['VALCHANGES', 'changes'], ['CHANGESFROM', 'changes from'], ['CHANGESTO', 'changes to'],
+        ['ENDSWITH', 'ends with'], ['INSTANCEOF', 'is a'], ['VALCHANGES', 'changes'], ['CHANGESFROM', 'changes from'], ['CHANGESTO', 'changes to'],
         ['BETWEEN', 'is between'], ['DATEPART', 'date part is'], ['RELATIVEGE', 'is on or after (relative)'], ['RELATIVELE', 'is on or before (relative)'],
         ['RELATIVEGT', 'is after (relative)'], ['RELATIVELT', 'is before (relative)'], ['RELATIVEEE', 'is on (relative)'], ['MORETHAN', 'is more than'],
         ['LESSTHAN', 'is less than'], ['SAMEAS', 'is the same as'], ['DYNAMIC', 'is (dynamic)'], ['NOTON', 'is not on'], ['LIKE', 'contains'],
@@ -7668,7 +8158,7 @@
      * @returns {string}
      */
     function describeQuery(query) {
-        const terms = String(query ?? '').split('^').filter(Boolean);
+        const terms = splitQuery(query);
         if (!terms.length) return 'every record';
         const lines = [];
         let line = '';
@@ -7686,8 +8176,8 @@
     }
 
     /** One clause per line, keeping the OR/NQ prefixes, so the lines join back with "^". */
-    const queryToLines = (query) => String(query ?? '').split('^').filter(Boolean).join('\n');
-    const linesToQuery = (text) => String(text ?? '').split(/\r?\n/).map((line) => line.trim().replace(/^\^/, '')).filter(Boolean).join('^');
+    const queryToLines = (query) => splitQuery(query).join('\n');
+    const linesToQuery = (text) => String(text ?? '').split(/\r?\n/).map((line) => line.trim().replace(/^\^(?!\^)/, '')).filter(Boolean).join('^');
 
     /**
      * The query editor: the current list's query (or the one typed), a clause per line, with
@@ -7708,7 +8198,7 @@
         applyButton.disabled = !table;
         bar.append(applyButton, copyButton, close);
         dialog.append(createElement('div', { class: 'sn-tn-head' }, 'Encoded query' + (table ? ' of ' + table : '')), editor, createElement('div', { class: 'sn-tn-subhead', style: 'padding:0 16px' }, 'In words'), words, message, bar);
-        const update = () => { words.textContent = describeQuery(linesToQuery(editor.value)); };
+        const update = () => { words.textContent = shownText(describeQuery(linesToQuery(editor.value))); };
         update();
         editor.addEventListener('input', update);
         const apply = () => {
@@ -7774,7 +8264,15 @@
     function openUiActionDebugger(id) {
         const win = debuggerWindow();
         if (win) win.launchScriptDebugger(id, 'sys_ui_action', 'script');
-        else if (!window.open('/$jsdebugger.do?scriptId=' + id + '&scriptType=sys_ui_action&scriptField=script&sysparm_nostack=true', 'sn_ScriptDebugger', 'width=' + Math.max(800, window.innerWidth - 40) + ',height=' + window.innerHeight + ',resizable=yes')) showToast(BLOCKED_TAB_MESSAGE.replace('new tab', 'debugger window').replace(', or press Shift + Enter to open it in this tab', ''));
+        else openDebuggerWindow('/$jsdebugger.do?scriptId=' + id + '&scriptType=sys_ui_action&scriptField=script&sysparm_nostack=true');
+    }
+
+    /** Opens the script debugger page in its own window. @returns {boolean} false, after a message, when the browser blocked it */
+    function openDebuggerWindow(url) {
+        const size = 'width=' + Math.max(800, window.innerWidth - 40) + ',height=' + window.innerHeight + ',resizable=yes';
+        if (window.open(url, 'sn_ScriptDebugger', size)) return true;
+        showToast('The browser blocked the debugger window. Allow pop-ups for this instance.');
+        return false;
     }
 
     /** A small line icon in the color of the text around it; the element that holds it has the label. */
@@ -7800,8 +8298,8 @@
         link.rel = 'noopener';
         link.setAttribute('data-iau-ua', id);
         link.setAttribute('data-iau-ua-table', table);
-        link.setAttribute('aria-label', 'Open the ' + kind.toLowerCase() + (label ? ' ' + label : ''));
-        link.title = kind + (label ? ': ' + label : '') + '. Click: open it' + (isUiAction ? '. Shift + click: its script in the debugger' : '');
+        link.setAttribute('aria-label', shownText('Open the ' + kind.toLowerCase() + (label ? ' ' + label : '')));
+        link.title = kind + (label ? ': ' + shownText(label) : '') + '. Click: open it' + (isUiAction ? '. Shift + click: its script in the debugger' : '');
         link.style.cssText = UI_ACTION_LINK_STYLE;
         // A pencil: open the action to edit it.
         link.append(strokeIcon('M10.5 2.5l3 3L5 14H2v-3z', 10, 1.8));
@@ -7831,7 +8329,7 @@
             const id = element.getAttribute('gsft_id');
             if (!SYS_ID_PATTERN.test(id ?? '') || hasUiActionLink(element) || element.closest('.sn-tn-overlay')) continue;
             if (element.getClientRects().length === 0) continue; // hidden (a menu that is not open)
-            const label = (element.textContent || element.getAttribute('title') || element.getAttribute('aria-label') || '').trim().slice(0, 60);
+            const label = shortText((element.textContent || element.getAttribute('title') || element.getAttribute('aria-label') || '').trim(), 60, '');
             element.after(uiActionLink(id, { label }));
             added++;
         }
@@ -7856,16 +8354,23 @@
     /** Which table each action sys_id is in (UI action or declarative action), cached. */
     async function resolveActionTables(ids) {
         const known = state.uiActionTables;
-        const unknown = ids.filter((id) => !known.has(id));
+        const asked = state.uiActionTableRequests;
+        const unknown = ids.filter((id) => !known.has(id) && !asked.has(id));
         if (unknown.length) {
-            unknown.forEach((id) => known.set(id, null));
-            try {
-                const params = new URLSearchParams({ sysparm_fields: 'sys_id,sys_class_name', sysparm_limit: String(unknown.length), sysparm_query: 'sys_idIN' + unknown.join(',') });
-                for (const row of (await requestJson('/api/now/table/sys_metadata?' + params)) ?? []) known.set(row.sys_id, row.sys_class_name);
-            } catch { /* links fall back to the UI action table */ }
-            unknown.forEach((id) => { if (!known.get(id)) known.set(id, 'sys_ui_action'); });
+            const request = readActionTables(unknown).finally(() => unknown.forEach((id) => asked.delete(id)));
+            unknown.forEach((id) => asked.set(id, request));
         }
+        // Also what an earlier pass asked for: without its answer the link would name the wrong table.
+        await Promise.all(ids.map((id) => asked.get(id)));
         return known;
+    }
+
+    async function readActionTables(ids) {
+        const known = state.uiActionTables;
+        try {
+            for (const row of await queryTable('sys_metadata', 'sys_idIN' + ids.join(','), 'sys_id,sys_class_name', ids.length, true)) known.set(row.sys_id, row.sys_class_name);
+            ids.forEach((id) => { if (!known.has(id)) known.set(id, 'sys_ui_action'); });
+        } catch { /* these links go to the UI action table; the next ones ask again */ }
     }
 
     /** @returns {Promise<number>} links added */
@@ -7876,7 +8381,7 @@
         let added = 0;
         for (const { button, id } of buttons) {
             if (!button.isConnected || hasUiActionLink(button) || (whileWanted && !uiActionLinksWanted())) continue;
-            const label = (button.label ?? button.shadowRoot?.textContent ?? '').trim().slice(0, 60);
+            const label = shortText((button.label ?? button.shadowRoot?.textContent ?? '').trim(), 60, '');
             button.after(uiActionLink(id, { table: tables.get(id) ?? 'sys_ui_action', label }));
             added++;
         }
@@ -8037,6 +8542,9 @@
         }
     }
 
+    /** The path without what names a record: sys_ids, and everything from /params/ (queries, targets). */
+    const pathWithoutRecord = (path) => String(path).replace(/\/params\/.*$/, '/params/...').replace(/[0-9a-f]{32}/gi, '<sys_id>');
+
     function problemReportText(context) {
         const perf = performanceReport();
         const on = Object.entries(state.enabled).filter(([, value]) => value).map(([name]) => name);
@@ -8044,11 +8552,11 @@
         const nav = window.navigator;
         const lines = [
             'Instance Administrator Utilities report',
-            'App: ' + CONFIG.version + ' (scope ' + APP_SCOPE + ')',
+            'App: ' + CONFIG.version + ' in the browser, ' + (state.server.version || 'unknown') + ' on the server (scope ' + APP_SCOPE + ')',
             'Platform build: ' + (state.server.platformBuild || 'not readable'),
             'Server config: ' + (state.server.loaded ? 'loaded' : 'not loaded') + '; script runner ' + (state.server.scriptRunnerEnabled ? 'on' : 'off') + '; update set helper ' + (state.server.updateSetHelper === true ? 'installed' : state.server.updateSetHelper === false ? 'missing' : 'unknown'),
             'Roles: user ' + (currentUserHasRole(CONFIG.userRole) ? 'yes' : 'no') + ', power ' + (hasPowerAccess() ? 'yes' : 'no') + ', admin ' + (currentUserHasRole('admin') ? 'yes' : 'no'),
-            'Page: ' + context.kind + (context.table ? ' of ' + context.table : '') + ' in ' + uiKindOf() + ' (' + window.location.pathname + ')',
+            'Page: ' + context.kind + (context.table ? ' of ' + context.table : '') + ' in ' + uiKindOf() + ' (' + pathWithoutRecord(window.location.pathname) + ')',
             'Browser: ' + nav.userAgent,
             'Language: ' + (nav.language || '') + '; window ' + window.innerWidth + 'x' + window.innerHeight + ' at ' + (window.devicePixelRatio || 1) + 'x',
             'Settings on: ' + (on.join(', ') || 'none') + '; off: ' + (off.join(', ') || 'none') + '; theme ' + state.choices.theme + '; shortcut ' + state.choices.shortcut,
@@ -8123,10 +8631,14 @@
      * shell's Home (/now/nav/ui/home). No classic page loads on Home, so a session that starts
      * there (signing in lands on Home) has the palette only when it starts on this page.
      */
-    const WORKSPACE_TARGET_PATTERN = /^\/now\/(?:(?!nav\/)[A-Za-z0-9_\-.~%/]+|nav\/ui\/home)(\?[^#\s]*)?$/;
+    const WORKSPACE_TARGET_PATTERN = /^\/now\/(?:(?!nav(?:[/?#]|$))[A-Za-z0-9_\-.~]+(?:\/[A-Za-z0-9_\-.~%/]*)?|nav\/ui\/home)(\?[^#\s]*)?(#\S*)?$/;
     const LAUNCHER_WAIT_MS = 15000;
 
-    const isWorkspaceTarget = (target) => WORKSPACE_TARGET_PATTERN.test(target ?? '') && !String(target).includes('//');
+    /** The path must be the one typed: the browser resolves /now/../logout.do and /now/%2e%2e/logout.do. */
+    function isWorkspaceTarget(target) {
+        if (!WORKSPACE_TARGET_PATTERN.test(target ?? '') || String(target).includes('//') || !isSafeRelativeUrl(target)) return false;
+        return new URL(target, window.location.origin).pathname === target.split(/[?#]/)[0];
+    }
     const workspaceLauncherUrl = (target) => LAUNCHER_PATH + '?target=' + encodeURIComponent(target);
 
     /** On the launcher page: open the Workspace with the app loaded. @returns {Promise<boolean>} true on the launcher page. */
@@ -8189,7 +8701,7 @@
         } catch {
             return;
         }
-        const target = url.pathname + url.search;
+        const target = url.pathname + url.search + url.hash;
         if (url.origin !== window.location.origin || !isWorkspaceTarget(target)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -8246,12 +8758,12 @@
 
     /** ws.link: a launcher link for this Workspace page, to share or keep. */
     async function copyWorkspaceLink() {
-        const here = window.location.pathname + window.location.search;
+        const here = window.location.pathname + window.location.search + window.location.hash;
         const target = isWorkspaceTarget(here) ? here : '/now/sow/home';
         const url = window.location.origin + workspaceLauncherUrl(target);
         closePalette();
-        await copyText(url);
-        showToast('Copied a link that opens ' + target + ' with Instance Administrator Utilities.');
+        const copied = await copyText(url);
+        showToast(copied ? 'Copied a link that opens ' + target + ' with Instance Administrator Utilities.' : 'Copy was blocked by the browser.');
         return url;
     }
 
@@ -8282,8 +8794,11 @@
         const { debugType: type, debugOff: off } = command;
         closePalette();
         const win = debuggerWindow();
-        if (win) win.launchScriptDebugger(null, null, null, { sessionLog: off ? { type, disable: true } : { type } });
-        else if (!window.open(sessionDebugUrl(type, off), 'sn_ScriptDebugger', 'width=' + Math.max(800, window.innerWidth - 40) + ',height=' + window.innerHeight + ',resizable=yes')) showToast(BLOCKED_TAB_MESSAGE.replace('new tab', 'debugger window').replace(', or press Shift + Enter to open it in this tab', ''));
+        if (win) {
+            win.launchScriptDebugger(null, null, null, { sessionLog: off ? { type, disable: true } : { type } });
+        } else if (!openDebuggerWindow(sessionDebugUrl(type, off))) {
+            return;
+        }
         showToast(off ? 'Session debugging off.' : 'Session debug on: ' + DEBUG_NAMES[type] + '. The debugger window shows the log; debug.off turns it off.');
     }
 
@@ -8318,11 +8833,10 @@
                 + 'padding:1px 12px 2px;border-radius:0 0 9px 9px;font:600 11px/16px system-ui,-apple-system,"Segoe UI",sans-serif;'
                 + 'color:#fff;background:' + color + ';box-shadow:0 1px 4px rgba(0,0,0,.25);white-space:nowrap';
         }
-        const prefix = '[' + label + '] ';
-        const titled = () => { if (!document.title.startsWith(prefix)) document.title = prefix + document.title.replace(/^\[[^\]]{1,40}\] /, ''); };
-        titled();
+        state.titlePrefix.wanted = '[' + label + '] ';
+        labelTitle();
         if (!state.instanceTitleObserver && typeof MutationObserver !== 'undefined' && document.head) {
-            state.instanceTitleObserver = new MutationObserver(() => { if (state.choices.labelText && featureOn('instanceLabel')) titled(); });
+            state.instanceTitleObserver = new MutationObserver(labelTitle);
             state.instanceTitleObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
         }
     }
@@ -8331,7 +8845,22 @@
         document.getElementById(INSTANCE_LABEL_ID)?.remove();
         state.instanceTitleObserver?.disconnect();
         state.instanceTitleObserver = null;
-        document.title = document.title.replace(/^\[[^\]]{1,40}\] /, '');
+        state.titlePrefix.wanted = '';
+        labelTitle();
+    }
+
+    /**
+     * Puts the wanted label in front of the tab title, in place of the one the app put there.
+     * Only that one is taken away: a page can have a title such as "[DRAFT] Plan" of its own.
+     */
+    function labelTitle() {
+        const { wanted, shown } = state.titlePrefix;
+        const title = document.title;
+        if (!(wanted && title.startsWith(wanted))) {
+            const own = shown && title.startsWith(shown) ? title.slice(shown.length) : title;
+            if (wanted + own !== title) document.title = wanted + own;
+        }
+        state.titlePrefix.shown = wanted;
     }
 
     /* ====================================================================== *
@@ -8409,7 +8938,8 @@
         if (!hasShortcutModifier(event)) return null;
         const onlyAlt = event.altKey && !event.ctrlKey && !event.metaKey;
         if (onlyAlt && event.code === 'KeyK') return event.shiftKey ? 'settings' : 'palette';
-        if (event.key === ';' || (event.key === ':' && event.code === 'Semicolon')) return 'settings';
+        // Option + ; types an ellipsis on a US Mac.
+        if (event.key === ';' || (event.code === 'Semicolon' && (event.key === ':' || (event.altKey && event.key === '\u2026')))) return 'settings';
         if (isRecordedShortcut(shortcut)) return shortcutFromEvent(event) === shortcut ? 'palette' : null;
         if (shortcut === 'mod-k') {
             return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyK' ? 'palette' : null;
@@ -8426,16 +8956,24 @@
     function bindKeyboardShortcuts() {
         window.addEventListener('keydown', (event) => {
             if (state.recordingShortcut) return; // the settings are recording new keys
+            // The focus can be lost to the page (its own scripts move it): Escape still closes the dialog.
+            if (event.key === 'Escape' && isPaletteOpen() && !isComposing(event) && !event.composedPath().includes(state.palette.overlay)) {
+                event.preventDefault();
+                event.stopPropagation();
+                closePalette();
+                return;
+            }
             const shortcut = matchShortcut(event);
             if (shortcut === 'settings') {
                 event.preventDefault();
                 event.stopPropagation();
-                showSettingsView();
+                if (!event.repeat) showSettingsView();
                 return;
             }
             if (shortcut === 'palette' && state.enabled.app) {
                 event.preventDefault();
                 event.stopPropagation();
+                if (event.repeat) return; // held down: once is enough
                 if (isPaletteOpen()) {
                     closePalette();
                 } else {
@@ -8447,7 +8985,7 @@
             if (line) {
                 event.preventDefault();
                 event.stopPropagation();
-                runCommandLine(line);
+                if (!event.repeat) runCommandLine(line);
             }
         }, true);
     }
@@ -8641,10 +9179,6 @@
         if (uiContext() !== 'classic' || isClassicShell()) return;
         if (featureOn('classic') && !state.decorationsActive && !state.decorationsHiddenByUser) {
             decoratePage();
-            if (!state.doubleClickBound) {
-                bindFieldInfoOnDoubleClick();
-                state.doubleClickBound = true;
-            }
         } else if (!featureOn('classic') && state.decorationsActive) {
             removeDecorations();
         }
@@ -8684,14 +9218,32 @@
     }
 
 
+    /**
+     * The user's own settings. When they cannot be read, the switches of the last visit stay and
+     * the rest of the app still starts. What the user changes meanwhile is newer than the answer.
+     */
+    async function loadPreferences() {
+        const current = () => ({ ...state.enabled, ...state.choices });
+        const shortcuts = () => JSON.stringify([...state.commandShortcuts]);
+        const before = { switches: current(), customCommands: state.customCommands, shortcuts: shortcuts() };
+        let loaded;
+        try {
+            loaded = await fetchPreferences();
+        } catch (error) {
+            log.warn('Could not load your settings; those of the last visit are used.', error);
+            return;
+        }
+        if (state.customCommands === before.customCommands) loadCustomCommands(loaded.customCommands);
+        if (shortcuts() === before.shortcuts) loadCommandShortcuts(loaded.commandShortcuts);
+        const changed = Object.entries(current()).filter(([key, value]) => value !== before.switches[key]);
+        applySwitches({ ...loaded.switches, ...Object.fromEntries(changed) });
+        rememberSwitches();
+    }
+
     /** Fresh switches, team and custom commands from the server. */
     async function loadFromServer() {
-        const { switches, customCommands, commandShortcuts } = await fetchPreferences();
-        loadCustomCommands(customCommands);
-        loadCommandShortcuts(commandShortcuts);
-        applySwitches(switches);
-        rememberSwitches();
-        if (state.enabled.app || IS_NEXT_TOP) await loadServerConfig();
+        await loadPreferences();
+        if (!state.server.loaded && (state.enabled.app || IS_NEXT_TOP)) await loadServerConfig();
         rebuildCommandIndex();
         // Classic pages know the role in the browser; the shell's top window only after GET /config.
         if (!IS_NEXT_TOP || state.server.loaded) bindWorkspaceLinks();

@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const core = require('../tools/lib/retarget-core');
-const { retargetProject, appIds, DEFAULT_SCOPE } = require('../tools/lib/project');
+const { spawnSync } = require('child_process');
+const { retargetProject, outputProblem, appIds, DEFAULT_SCOPE } = require('../tools/lib/project');
 
 const md5 = (text) => crypto.createHash('md5').update(text).digest('hex');
 
@@ -66,6 +67,66 @@ test('a project copy is complete and the same every time', () => {
     }
 });
 
+/** A small project in a temporary folder, so a wrong guard cannot delete anything that matters. */
+function smallProject(t) {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iau-out-')));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const project = path.join(dir, 'project');
+    const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+    write('project/src/fluent/generated/keys.ts', "a: { id: '" + 'a'.repeat(32) + "' }\n");
+    write('project/now.config.json', JSON.stringify({ scope: DEFAULT_SCOPE, scopeId: 'c'.repeat(32) }));
+    write('project/package.json', JSON.stringify({ name: 'instance-administrator-utilities', servicenow: { scope: DEFAULT_SCOPE } }));
+    return { dir, project, write };
+}
+
+test('a copy never replaces the project, its folders, or a folder with other files', (t) => {
+    const { dir, project, write } = smallProject(t);
+    write('documents/letter.txt', 'keep me');
+    write('other/package.json', JSON.stringify({ name: 'other', servicenow: { retargetedFrom: DEFAULT_SCOPE } }));
+    write('clone/package.json', JSON.stringify({ name: 'instance-administrator-utilities', servicenow: { scope: DEFAULT_SCOPE } }));
+    write('broken/package.json', '{');
+    write('file.txt', 'keep me');
+    fs.symlinkSync(path.join(project, 'src'), path.join(dir, 'link'));
+    const snapshot = () => fs.readdirSync(dir, { recursive: true }).sort();
+    const before = snapshot();
+    for (const out of ['project', '.', 'project/src', 'project/new', 'project/.iau', 'project/.iau/builds', 'project/.iau/other', 'project/src/../src', 'link', 'link/new', 'documents', 'other', 'clone', 'broken', 'file.txt']) {
+        assert.throws(() => retargetProject('x_acme_iau', { outDir: path.join(dir, out), sourceDir: project }), /must not be|not empty|is a file/, out);
+        assert.deepEqual(snapshot(), before, out + ' changed something');
+    }
+});
+
+test('a copy may go to a new or empty folder, over an earlier copy, and to the build folders', (t) => {
+    const { dir, project } = smallProject(t);
+    fs.mkdirSync(path.join(dir, 'empty'));
+    for (const out of ['new/deeper', 'empty', 'project/.iau/builds/x_acme_iau']) {
+        for (const pass of ['first', 'again']) {
+            const copy = retargetProject('x_acme_iau', { outDir: path.join(dir, out), sourceDir: project });
+            assert.equal(copy.report.files, 3, out + ', ' + pass);
+            assert.equal(fs.existsSync(path.join(copy.dir, 'left-over')), false, 'an earlier copy is replaced as a whole');
+            fs.writeFileSync(path.join(copy.dir, 'left-over'), '');
+        }
+    }
+    assert.equal(outputProblem(path.join(dir, 'project-2'), project), '', 'a folder whose name starts with the project name is not inside it');
+});
+
+test('the command refuses unclear arguments before it writes anything', () => {
+    const cases = [[], ['--out'], ['x_acme_iau', '--out'], ['x_acme_iau', '--out='], ['--bogus', 'x_acme_iau'], ['x_acme_iau', 'x_other_iau'], [DEFAULT_SCOPE], ['acme'], ['x_acme_iau', '--release', '--no-build']];
+    for (const args of cases) {
+        const run = spawnSync(process.execPath, [path.join(__dirname, '../tools/retarget.js'), ...args], { encoding: 'utf8' });
+        assert.equal(run.status, 1, args.join(' '));
+        assert.match(run.stderr, /^retarget: /, args.join(' '));
+        assert.equal(run.stdout, '');
+    }
+});
+
+test('options may come before the scope', (t) => {
+    const { dir } = smallProject(t);
+    const out = path.join(dir, 'copy');
+    const run = spawnSync(process.execPath, [path.join(__dirname, '../tools/retarget.js'), '--out', out, '--no-build', 'x_acme_iau'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'now.config.json'), 'utf8')).scope, 'x_acme_iau');
+});
+
 test('the default scope needs no copy', () => {
     const result = retargetProject(DEFAULT_SCOPE);
     assert.equal(result.loader, 'iau_loader');
@@ -85,4 +146,29 @@ test('release files re-targeted in the browser get the same record ids as a re-t
         if (!batch.includes(core.newId('x_acme_iau', id)) && files.some((file) => file.text.includes(id))) assert.fail('record ' + id + ' did not get its new id');
     }
     assert.match(batch, /\[x_acme_iau\]<\/name>/, 'update set names carry the scope');
+});
+
+test('a git repository is never replaced, also when it is an earlier copy or a build folder', (t) => {
+    const { dir, project, write } = smallProject(t);
+    write('copy/package.json', JSON.stringify({ name: 'instance-administrator-utilities', servicenow: { retargetedFrom: DEFAULT_SCOPE } }));
+    assert.equal(outputProblem(path.join(dir, 'copy'), project), '');
+    write('copy/.git/HEAD', 'ref');
+    write('worktree/.git', 'gitdir: elsewhere');
+    write('project/.iau/builds/x_acme_iau/.git/HEAD', 'ref');
+    for (const folder of ['copy', 'worktree', 'project/.iau/builds/x_acme_iau']) {
+        const outDir = path.join(dir, folder);
+        assert.throws(() => retargetProject('x_acme_iau', { outDir, sourceDir: project }), /git repository/, folder);
+        assert.ok(fs.existsSync(path.join(outDir, '.git')), folder);
+    }
+});
+
+test('another letter case is the same folder where the disk says so', (t) => {
+    const { dir, project, write } = smallProject(t);
+    if (!fs.existsSync(path.join(dir, 'PROJECT'))) return t.skip('this disk tells letter cases apart');
+    // An earlier copy as the project: the case in which a wrong comparison would delete it.
+    write('project/package.json', JSON.stringify({ name: 'instance-administrator-utilities', servicenow: { scope: DEFAULT_SCOPE, retargetedFrom: DEFAULT_SCOPE } }));
+    for (const [outDir, sourceDir] of [['PROJECT', 'project'], ['project', 'PROJECT'], ['PROJECT/src', 'project'], ['Project/new/folder', 'project']]) {
+        assert.throws(() => retargetProject('x_acme_iau', { outDir: path.join(dir, outDir), sourceDir: path.join(dir, sourceDir) }), /must not be/, outDir);
+        assert.ok(fs.existsSync(path.join(project, 'now.config.json')), outDir);
+    }
 });

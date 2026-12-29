@@ -12,10 +12,15 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { sdk: runSdk } = require('../lib/sdk');
+const { instanceOrigin, aliasProblem } = require('../lib/safe');
 
 // The suite takes about 20 minutes; the SDK stops waiting after 15 unless told otherwise.
 const SUITE_TIMEOUT_MS = 45 * 60 * 1000;
 const MARKER = 'IAU_RESULT ';
+
+/** A name alone does not make a script ours: these texts are in every released version of each. */
+const OUR_LOADER = 'loadInstanceAdminUtilities';
+const OUR_HELPER = 'IAU-RELEASE v1';
 
 /** Finds the IAU_RESULT line in a command's output, also inside a JSON envelope (-o json). */
 function readResult(output) {
@@ -85,7 +90,7 @@ const SCRIPTS = {
         'app.query();',
         'while (app.next()) out.apps.push({ scope: app.getValue("scope"), name: app.getValue("name"), version: app.getValue("version"), sysId: app.getUniqueValue(), table: app.getValue("sys_class_name") });',
         'var loader = new GlideRecord("sys_ui_script");',
-        'loader.addQuery("sys_scope", "global"); loader.addQuery("global", true); loader.addQuery("script", "CONTAINS", "loadInstanceAdminUtilities");',
+        'loader.addQuery("sys_scope", "global"); loader.addQuery("global", true); loader.addQuery("script", "CONTAINS", "' + OUR_LOADER + '");',
         'loader.query();',
         'while (loader.next()) out.loaders.push({ name: loader.getValue("name"), sysId: loader.getUniqueValue(), active: loader.getValue("active") === "1" || loader.getValue("active") === "true" });',
         'return out;'
@@ -93,12 +98,16 @@ const SCRIPTS = {
 
     installLoader: (input) => wrapGlobal([
         'var input = ' + JSON.stringify(input) + ';',
+        // Checked for both before anything is written: a script of another author is never replaced.
+        'function foreign(table, name, marker) { var it = new GlideRecord(table); it.addQuery("name", name); it.addQuery("sys_scope", "global"); it.query(); while (it.next()) { var script = String(it.getValue("script") || ""); if (script && script.indexOf(marker) < 0) return true; } return false; }',
+        'if (foreign("sys_ui_script", input.name, "' + OUR_LOADER + '")) return { error: "The global scope already has another UI Script named " + input.name + ". Nothing was changed. Rename it, then run setup again." };',
+        'if (input.helper && foreign("sys_script_include", input.helper.name, "' + OUR_HELPER + '")) return { error: "The global scope already has another Script Include named " + input.helper.name + ". Nothing was changed. Rename it, then run setup again." };',
         'var gr = new GlideRecord("sys_ui_script");',
         'gr.addQuery("name", input.name); gr.addQuery("sys_scope", "global"); gr.query();',
         'var created = !gr.next();',
         // On current releases a UI Script's name is built from script_name.
         'if (created) { gr.initialize(); gr.setValue("script_name", input.name); gr.setValue("name", input.name); }',
-        'var changed = created || gr.getValue("script") !== input.script || gr.getValue("active") !== "1";',
+        'var changed = created || gr.getValue("script") !== input.script || gr.getValue("active") !== "1" || gr.getValue("global") !== "1";',
         'gr.setValue("script", input.script);',
         'gr.setValue("description", input.description);',
         'gr.setValue("global", true); gr.setValue("active", true); gr.setValue("ui_type", 0);',
@@ -153,18 +162,27 @@ const SCRIPTS = {
         'return { url: url, themes: total, added: added };'
     ].join('\n')),
 
-    /** Read only: what the app put in the global scope and in portals, and whether the app is there. */
+    /** Read only: what the app put in the global scope and in portals, and every installed copy of the app. */
     globalParts: (input) => wrap([
         'var input = ' + JSON.stringify(input) + ';',
         'function list(table, query) { var out = [], gr = new GlideRecord(table); gr.addEncodedQuery(query); gr.query(); while (gr.next()) out.push({ sysId: gr.getUniqueValue(), name: gr.getDisplayValue() }); return out; }',
-        'var app = new GlideRecord("sys_app"); app.addQuery("scope", input.scope); app.query();',
-        'var include = list("sp_js_include", "source=url^urlSTARTSWITH/" + input.loader + ".jsdbx");',
+        'var apps = [], app = new GlideRecord("sys_scope"); app.addQuery("name", input.appName); app.query();',
+        'while (app.next()) apps.push({ scope: app.getValue("scope"), version: app.getValue("version") });',
+        'var foreign = [];',
+        'function ours(label, table, name, marker) { var out = [], gr = new GlideRecord(table); gr.addQuery("name", name); gr.addQuery("sys_scope", "global"); gr.query(); while (gr.next()) { if (String(gr.getValue("script") || "").indexOf(marker) > -1) out.push({ sysId: gr.getUniqueValue(), name: gr.getDisplayValue() }); else foreign.push(label + " " + name); } return out; }',
+        'var loader = ours("Global UI Script", "sys_ui_script", input.loader, "' + OUR_LOADER + '");',
+        'var foreignLoader = foreign.length > 0 && !loader.length;',
+        'var helper = ours("Script Include", "sys_script_include", input.helper, "' + OUR_HELPER + '");',
+        // The portal include loads the script of that name, so it goes only with ours.
+        'var include = foreignLoader ? [] : list("sp_js_include", "source=url^urlSTARTSWITH/" + input.loader + ".jsdbx");',
         'var links = include.length ? list("m2m_sp_theme_js_include", "sp_js_includeIN" + include.map(function (i) { return i.sysId; }).join(",")) : [];',
         'return {',
         '    instanceName: gs.getProperty("instance_name"),',
-        '    app: app.next() ? { sysId: app.getUniqueValue(), version: app.getValue("version") } : null,',
-        '    loader: list("sys_ui_script", "name=" + input.loader + "^sys_scope=global"),',
-        '    helper: list("sys_script_include", "name=" + input.helper + "^sys_scope=global"),',
+        '    vendorPrefix: gs.getProperty("glide.appcreator.company.code") || "",',
+        '    apps: apps,',
+        '    foreign: foreign,',
+        '    loader: loader,',
+        '    helper: helper,',
         '    portalInclude: include,',
         '    portalLinks: links',
         '};'
@@ -194,8 +212,7 @@ const SCRIPTS = {
         '    var s = new GlideRecord("sys_ui_script"); s.addQuery("name", name); s.addActiveQuery(); s.query();',
         '    check("UI Script " + name, s.hasNext());',
         '});',
-        'var loader = new GlideRecord("sys_ui_script"); loader.addQuery("name", input.loader); loader.addQuery("sys_scope", "global"); loader.addActiveQuery(); loader.query();',
-        'check("Global loader " + input.loader, loader.next() && loader.getValue("global") === "1", "");',
+        'if (input.loader) { var loader = new GlideRecord("sys_ui_script"); loader.addQuery("name", input.loader); loader.addQuery("sys_scope", "global"); loader.addActiveQuery(); loader.query(); check("Global loader " + input.loader, loader.next() && loader.getValue("global") === "1", ""); }',
         'if (input.helper) { var si = new GlideRecord("sys_script_include"); si.addQuery("name", input.helper); si.addQuery("sys_scope", "global"); si.addActiveQuery(); si.query(); check("Global helper " + input.helper, si.next() && si.getValue("access") === "public", "needed for us.add"); }',
         'var api = new GlideRecord("sys_ws_definition"); api.addQuery("namespace", input.scope); api.addQuery("service_id", "iau"); api.query();',
         'check("REST API /api/" + input.scope + "/iau", api.hasNext());',
@@ -206,8 +223,20 @@ const SCRIPTS = {
     ].join('\n'))
 };
 
+/**
+ * The program that opens an address in the default browser, without a shell: a shell (cmd on
+ * Windows) would end the address at its first "&" and run what follows.
+ */
+function browserCommand(url, platform = process.platform) {
+    if (platform === 'darwin') return ['open', [url]];
+    if (platform === 'win32') return [path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url]];
+    return ['xdg-open', [url]];
+}
+
 /** Real instance, through the SDK. */
-function createInstance({ auth, log = () => {}, sdk = runSdk } = {}) {
+function createInstance({ auth, log = () => {}, sdk = runSdk, start = spawn } = {}) {
+    const problem = auth === undefined ? '' : aliasProblem(auth);
+    if (problem) throw new Error(problem);
     const authArgs = auth ? ['--auth', auth] : [];
 
     function exec(name, input, { scope = 'global', reason } = {}) {
@@ -231,8 +260,10 @@ function createInstance({ auth, log = () => {}, sdk = runSdk } = {}) {
             return (run.stdout + run.stderr).trim();
         },
         /** Adds a login. The SDK asks for the user name and password itself. */
-        addLogin(instanceUrl, alias) {
-            sdk(['auth', '--add', instanceUrl, '--type', 'basic', ...(alias ? ['--alias', alias] : [])]);
+        addLogin(instanceUrl) {
+            const origin = instanceOrigin(instanceUrl);
+            if (!origin) throw new Error('Give the address of the instance as https://<instance>.service-now.com, without a user name or password in it.');
+            sdk(['auth', '--add', origin, '--type', 'basic']);
         },
         probe(input) { return exec('probe', input, { reason: 'Instance Administrator Utilities setup: read-only checks' }); },
         installApp(projectDir) { sdk(['install', '--source', projectDir, ...authArgs], { cwd: projectDir }); },
@@ -248,14 +279,16 @@ function createInstance({ auth, log = () => {}, sdk = runSdk } = {}) {
             try { body = JSON.parse(run.stdout); } catch { /* not JSON */ }
             return { ok: run.status === 0, status: run.status, body, text: (run.stdout + run.stderr).trim() };
         },
-        /** Opens a page in the default browser. */
+        /** Opens a page of the instance in the default browser. False when that cannot be tried. */
         open(url) {
-            const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-            const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
-            try { spawn(command, args, { stdio: 'ignore', detached: true }).unref(); return true; } catch { return false; }
+            if (!instanceOrigin(url)) return false;
+            const [command, args] = browserCommand(new URL(url).href);
+            // The address is also printed, so a computer without a browser (or xdg-open) can go on.
+            start(command, args, { stdio: 'ignore', detached: true }).on('error', () => log('! Could not open the browser. Open the address yourself.')).unref();
+            return true;
         },
         log
     };
 }
 
-module.exports = { createInstance, readResult, SCRIPTS, MARKER };
+module.exports = { createInstance, browserCommand, readResult, SCRIPTS, MARKER };

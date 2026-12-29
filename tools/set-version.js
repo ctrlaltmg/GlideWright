@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * set-version: writes the version from package.json into the places that show or check it:
- * the Script Include, the palette, two ATF expectations and the docs header and footer.
+ * the Script Include, the palette, two ATF expectations, the docs header and footer, and the lock
+ * file (npm ci refuses a lock file that does not match package.json).
  * Run by npm run build, so a new release changes only package.json (and the changelog).
  */
 'use strict';
@@ -31,4 +32,15 @@ for (const [file, pattern] of PLACES) {
     const next = text.replace(pattern, (all, before, after) => before + version + after);
     if (next !== text) { fs.writeFileSync(full, next); changed++; }
 }
+// The lock file names the project's version twice; the same key also names every dependency's version.
+const lockFile = path.join(root, 'package-lock.json');
+const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+for (const place of [lock, lock.packages['']]) {
+    if (place.version === version) continue;
+    place.version = version;
+    changed++;
+}
+const lockText = JSON.stringify(lock, null, 4) + '\n';
+if (lockText !== fs.readFileSync(lockFile, 'utf8')) fs.writeFileSync(lockFile, lockText);
+
 console.log('Version ' + version + (changed ? ' written to ' + changed + ' place' + (changed === 1 ? '' : 's') + '.' : ' already everywhere.'));

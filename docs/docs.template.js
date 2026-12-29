@@ -193,6 +193,24 @@
   renderRef();
 
   /* ---------- Validator ---------- */
+  /**
+   * The palette's rule for addresses (isSafeRelativeUrl there): a path on the instance and nothing
+   * else. The classic shell gets the address without its first "/", so what follows must not be
+   * an address of its own: "/https://...", "/javascript:...", "/ //...".
+   */
+  const OWN_ADDRESS_PATTERN = /^(?:[a-z][a-z0-9+.-]*:|[\s/])/i;
+  function isSafeRelativeUrl(url) {
+    // eslint-disable-next-line no-control-regex -- control characters are what this refuses
+    if (!/^\/(?!\/)/.test(url) || /[\u0000-\u001f\u007f\\]/.test(url)) return false;
+    // Any origin will do: opened as a file, this page has none of its own.
+    const origin = 'https://instance.example';
+    try {
+      const parsed = new URL(url, origin);
+      return parsed.origin === origin && ![url, parsed.pathname].some((path) => OWN_ADDRESS_PATTERN.test(path.slice(1)));
+    } catch {
+      return false;
+    }
+  }
   function validate(items) {
     if (!Array.isArray(items)) return { valid: [], errors: ['The JSON must be an array of command objects.'] };
     const valid = [];
@@ -200,11 +218,11 @@
     items.forEach((item, i) => {
       const p = 'Item ' + (i + 1) + ': ';
       if (!item || typeof item !== 'object') return errors.push(p + 'must be an object.');
-      if (!/^[a-z0-9._-]{1,30}$/i.test(item.cmd || '')) return errors.push(p + '"cmd" is required (letters, digits, . _ -, max 30).');
+      if (typeof item.cmd !== 'string' || !/^[a-z0-9._-]{1,30}$/i.test(item.cmd)) return errors.push(p + '"cmd" is required (letters, digits, . _ -, max 30).');
       const hasUrl = typeof item.url === 'string' && item.url.length > 0;
       const hasTable = typeof item.table === 'string' && item.table.length > 0;
       if (hasUrl === hasTable) return errors.push(p + 'provide either "url" or "table" (not both).');
-      if (hasUrl && !(/^\/[^/\\]/.test(item.url) && !/^\/+(javascript|data):/i.test(item.url))) return errors.push(p + '"url" must be a relative path starting with a single "/".');
+      if (hasUrl && !isSafeRelativeUrl(item.url)) return errors.push(p + '"url" must be a relative path on this instance, starting with a single "/", without "\\" or line breaks, and without a space, "/" or "https:" after that "/".');
       if (hasTable && !/^[a-z0-9_]+$/i.test(item.table)) return errors.push(p + '"table" is not a valid table name.');
       if (item.query !== undefined && (typeof item.query !== 'string' || item.query.length > 1000)) return errors.push(p + '"query" must be a string under 1000 characters.');
       valid.push({ c: item.cmd.toLowerCase(), t: String(item.title || item.cmd).slice(0, 80), g: 'Custom', u: hasUrl ? item.url : undefined, tb: hasTable ? item.table : undefined, q: item.query || '', n: item.isNew === true ? 1 : 0, h: item.hint ? String(item.hint).slice(0, 40) : undefined, custom: true });
@@ -279,9 +297,11 @@
       const headers = { Accept: 'application/json', 'X-UserToken': window.g_ck || '' };
       if (body) headers['Content-Type'] = 'application/json';
       const response = await fetch(path, { method, headers, credentials: 'same-origin', body: body ? JSON.stringify(body) : undefined });
-      const json = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error((json.error && json.error.message) || (json.result && json.result.error && json.result.error.message) || ('HTTP ' + response.status));
-      return json.result;
+      const json = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(json?.error?.message || json?.result?.error?.message || ('HTTP ' + response.status));
+      // After the session ends the instance answers with its login page, as a success.
+      if (!json && response.status !== 204) throw new Error('your session has ended. Sign in again and reload this page');
+      return json?.result;
     };
     const setRow = (id, ok, label, actionLabel, action) => {
       const row = document.getElementById(id);
@@ -298,32 +318,33 @@
     };
     const say = (text, isError) => { msg.textContent = text; msg.className = 'setup-msg' + (isError ? ' err' : ''); };
 
+    /** A script saved from a form has Windows line ends. */
+    const sameScript = (saved, source) => String(saved).replace(/\r\n/g, '\n') === source;
+
+    /** A script of another author that has our name: these texts are in every released version of ours. */
+    const isForeign = (record, marker) => Boolean(record && record.script && !record.script.includes(marker));
+
     async function checkLoader() {
       try {
-        const rows = await api('GET', '/api/now/table/sys_ui_script?sysparm_query=' + encodeURIComponent('name=iau_loader^sys_scope=global') + '&sysparm_fields=sys_id,active,global');
+        const rows = await api('GET', '/api/now/table/sys_ui_script?sysparm_query=' + encodeURIComponent('name=iau_loader^sys_scope=global') + '&sysparm_fields=sys_id,active,global,script');
         const loader = rows[0];
-        if (loader && loader.active === 'true' && loader.global === 'true') setRow('setup-loader', true, 'Installed');
+        const working = loader && loader.active === 'true' && loader.global === 'true';
+        if (isForeign(loader, 'loadInstanceAdminUtilities')) setRow('setup-loader', false, 'Name in use', 'Open the other script', () => window.open('/sys_ui_script.do?sys_id=' + loader.sys_id, '_blank'));
+        else if (working && sameScript(loader.script, LOADER_SOURCE)) setRow('setup-loader', true, 'Installed');
+        else if (working) setRow('setup-loader', false, 'Out of date', 'Update the loader', (b) => confirmStep(b, 'Confirm: update iau_loader in the global scope', () => installLoader(loader.sys_id)));
         else if (loader) setRow('setup-loader', false, 'Inactive', 'Open the record', () => window.open('/sys_ui_script.do?sys_id=' + loader.sys_id, '_blank'));
-        else setRow('setup-loader', false, 'Missing', 'Install the loader', confirmInstall);
+        else setRow('setup-loader', false, 'Missing', 'Install the loader', (b) => confirmStep(b, 'Confirm: create iau_loader in the global scope', () => installLoader(null)));
       } catch (e) { setRow('setup-loader', false, 'Unknown'); say('Could not check the loader: ' + e.message, true); }
     }
-    function confirmInstall(button) {
-      button.textContent = 'Confirm: create iau_loader in the global scope';
-      button.onclick = null;
-      button.addEventListener('click', installLoader, { once: true });
-    }
-    async function installLoader() {
-      say('Installing...');
-      let previousApp = null;
+    async function installLoader(sysId) {
+      say('Installing the loader...');
+      const record = { name: 'iau_loader', script: LOADER_SOURCE, global: 'true', active: 'true', ui_type: '0', description: 'Loads the Instance Administrator Utilities app (x_iau_app) on every page. Global UI Scripts must be in the global scope.' };
       try {
-        previousApp = (await api('GET', '/api/now/ui/concoursepicker/application')).current;
-        await api('PUT', '/api/now/ui/concoursepicker/application', { app_id: 'global' });
-        await api('POST', '/api/now/table/sys_ui_script', { name: 'iau_loader', script: LOADER_SOURCE, global: 'true', active: 'true', ui_type: '0', description: 'Loads the Instance Administrator Utilities app (x_iau_app) on every page. Global UI Scripts must be in the global scope.' });
-        say('Loader installed in your current global update set. Reload any page to start.');
+        await inGlobalScope(() => (sysId ? api('PATCH', '/api/now/table/sys_ui_script/' + sysId, record) : api('POST', '/api/now/table/sys_ui_script', record)));
+        say('Loader ' + (sysId ? 'updated' : 'installed') + ' in your current global update set. Reload any page to start.');
       } catch (e) {
         say('Could not install the loader: ' + e.message + '. Create it by hand: System UI > UI Scripts > New, Application Global, Name iau_loader, Global checked.', true);
       } finally {
-        if (previousApp) await api('PUT', '/api/now/ui/concoursepicker/application', { app_id: previousApp }).catch(() => {});
         checkLoader();
       }
     }
@@ -331,7 +352,8 @@
       try {
         const rows = await api('GET', '/api/now/table/sys_script_include?sysparm_query=' + encodeURIComponent('name=' + HELPER_NAME + '^sys_scope=global') + '&sysparm_fields=sys_id,active,access,script');
         const helper = rows[0];
-        if (helper && helper.active === 'true' && helper.access === 'public' && helper.script === HELPER_SOURCE) setRow('setup-helper', true, 'Installed');
+        if (isForeign(helper, 'IAU-RELEASE v1')) setRow('setup-helper', false, 'Name in use', 'Open the other script', () => window.open('/sys_script_include.do?sys_id=' + helper.sys_id, '_blank'));
+        else if (helper && helper.active === 'true' && helper.access === 'public' && sameScript(helper.script, HELPER_SOURCE)) setRow('setup-helper', true, 'Installed');
         else if (helper && helper.active === 'true' && helper.access === 'public') setRow('setup-helper', false, 'Out of date', 'Update the helper', (b) => confirmStep(b, 'Confirm: update ' + HELPER_NAME + ' in the global scope', () => installHelper(helper.sys_id)));
         else if (helper) setRow('setup-helper', false, 'Inactive', 'Open the record', () => window.open('/sys_script_include.do?sys_id=' + helper.sys_id, '_blank'));
         else setRow('setup-helper', false, 'Missing', 'Install the helper', (b) => confirmStep(b, 'Confirm: create ' + HELPER_NAME + ' in the global scope', () => installHelper(null)));

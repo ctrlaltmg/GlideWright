@@ -26,6 +26,8 @@ function instance(options = {}) {
     app.asManager = () => app.as('rita', USER, MANAGER);
     app.asDeveloper = () => app.as('dev.two', USER, POWER);
     app.asApprover = () => app.as('ann', USER, APPROVER);
+    /** The first retrieved batch, compared. */
+    app.compared = () => app.releases.incoming(app.releases.incoming().result.batches[0].sysId).result.batch;
     /** An open release with the given sets, added by the developer. */
     app.open = (...sets) => {
         app.asManager();
@@ -214,6 +216,8 @@ test('regulated mode needs an approved change and a reason', () => {
     app.db.change_request.push({ sys_id: newId(), number: 'CHG0001', approval: 'requested' });
     assert.match(app.releases.submit(id).message, /not approved/);
     app.db.change_request[0].approval = 'approved';
+    assert.match(app.releases.submit(id).message, /closed or cancelled/);
+    app.db.change_request[0].active = '1';
     assert.equal(app.releases.submit(id).status, 200);
     app.asApprover();
     assert.match(app.releases.approve(id, 'ok').message, /reason/);
@@ -257,6 +261,8 @@ test('the input of a release is checked', () => {
     app.asManager();
     assert.equal(app.releases.create({}).status, 400);
     assert.equal(app.releases.create({ name: 'A', targetDate: '2027-02-30' }).status, 400);
+    assert.equal(app.releases.create({ name: 'A', targetDate: '0001-01-01' }).status, 400);
+    assert.equal(app.releases.create({ name: { toString: 1 } }).status, 400);
     assert.equal(app.releases.create({ name: 'A', targetDate: '2027-02-28', change: 'CHG 1' }).status, 400);
     assert.equal(app.releases.create({ name: '  A \n b ', targetDate: '2028-02-29' }).result.name, 'A b');
     assert.equal(app.releases.get("x' OR 1").status, 404);
@@ -330,22 +336,22 @@ test('production sees whether a retrieved batch is what was approved', () => {
         app.db.sys_remote_update_set.push(copy);
         for (const update of app.db.sys_update_xml.filter((u) => u.update_set === set.sys_id)) app.db.sys_update_xml.push({ ...update, sys_id: newId(), update_set: '', remote_update_set: copy.sys_id });
     }
-    let batch = app.releases.incoming().result.batches[0];
+    let batch = app.compared();
     assert.equal(batch.matches, true, JSON.stringify(batch));
     assert.equal(batch.number, app.releases.get(id).result.number);
     assert.equal(batch.approvedBy, 'ann');
     app.db.sys_update_xml.at(-1).payload += ' ';
-    batch = app.releases.incoming().result.batches[0];
+    batch = app.compared();
     assert.equal(batch.matches, false);
     app.db.sys_update_xml.pop();
-    batch = app.releases.incoming().result.batches[0];
+    batch = app.compared();
     assert.equal(batch.matches, false);
     assert.equal(batch.updates, 1);
     assert.equal(batch.expectedUpdates, 2);
     remote.description = remote.description.replace('"state":"approved"', '"state":"open"');
-    assert.match(app.releases.incoming().result.batches[0].problem, /not approved/);
+    assert.match(app.compared().problem, /not approved/);
     remote.description = '[IAU-RELEASE v1 {damaged]';
-    assert.match(app.releases.incoming().result.batches[0].problem, /damaged/);
+    assert.match(app.compared().problem, /damaged/);
 });
 
 test('a batch committed in production is not a release there', () => {
@@ -444,7 +450,7 @@ test('a long audit entry is shortened and stays readable', () => {
     const app = instance();
     assert.equal(app.governance.record('test.event', { details: '"'.repeat(9000) }), true);
     assert.ok(app.db.syslog_app_scope[0].message.length <= 3900);
-    assert.match(app.audit()[0].details, /\.\.\.$/);
+    assert.match(app.audit()[0].details, /\.\.\. \(cut\)$/);
 });
 
 test('browser events: only the known ones, marked as reported by the browser', () => {
@@ -505,9 +511,605 @@ test('the global helper guards itself against direct calls', () => {
     for (const state of ['approved', 'deployed', 'made up']) assert.equal(helper.saveRelease({ ...stored, state }).status, 409);
     assert.equal(helper.saveRelease({ ...stored, createdBy: 'somebody', number: 'X' }).ok, true);
     assert.deepEqual([app.stored(id).createdBy, app.stored(id).number], ['rita', stored.number]);
-    assert.equal(helper.saveRelease({ ...helper.getRelease(parent), state: 'frozen' }).ok, true);
+    assert.equal(helper.saveRelease({ ...helper.getRelease(parent), state: 'frozen' }).status, 400, 'no fingerprint');
+    assert.equal(helper.saveRelease({ ...helper.getRelease(parent), state: 'frozen', hash: 'a'.repeat(64), submittedBy: 'bob' }).ok, true);
+    assert.equal(app.stored(id).submittedBy, 'root', 'the helper writes who did it');
     app.as('dev.two', USER, POWER);
     assert.equal(helper.saveRelease({ ...helper.getRelease(parent), state: 'approved' }).status, 403);
     assert.equal(app.helper.setReleaseMember(two.sys_id, parent, true).status, 409);
     assert.equal(app.helper.setReleaseMember(one.sys_id, parent, false).status, 409);
+});
+
+/* ---------- Findings of the security audit ---------- */
+
+/** A submitted release with one committed set. */
+function submitted(app, ...sets) {
+    const id = app.open(...(sets.length ? sets : [app.addSet('One')]));
+    app.asManager();
+    const outcome = app.releases.submit(id, 'Ready for the approver');
+    assert.equal(outcome.status, 200, outcome.message);
+    return id;
+}
+const approveAs = (app, id, name = 'ann', ...roles) => { app.as(name, USER, APPROVER, ...roles); return app.releases.approve(id, 'Checked against the plan'); };
+
+test('duties: the last person who changed an update cannot approve it, whoever captured it first', () => {
+    for (const change of [{ sys_updated_by: 'ann' }, { payload: '<x><sys_updated_by>ann</sys_updated_by></x>' }]) {
+        const app = instance();
+        const id = submitted(app, app.addSet('One', [['sys_script', '', { fields: change }]]));
+        app.asApprover();
+        assert.match(app.releases.get(id).result.may.approveProblem, /made changes/);
+        assert.equal(approveAs(app, id).status, 403);
+        assert.equal(approveAs(app, id, 'olga').status, 200);
+    }
+    const app = instance();
+    const id = submitted(app, app.addSet('One', [['sys_script', '', { fields: { payload: '<x><sys_updated_by>a&amp;b</sys_updated_by></x>' } }]]));
+    assert.equal(approveAs(app, id, 'a&b').status, 403);
+});
+
+test('duties: whoever edited the release cannot approve it', () => {
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    app.as('ann', USER, MANAGER, APPROVER);
+    assert.equal(app.releases.update(id, { name: 'Other', change: 'CHG1' }).status, 200);
+    assert.deepEqual(app.stored(id).editedBy, ['ann']);
+    app.asManager();
+    app.releases.submit(id);
+    assert.match(approveAs(app, id).message, /edited this release/);
+    assert.equal(approveAs(app, id, 'olga').status, 200);
+});
+
+test('duties: no submitting or approving while impersonating, and the log names the real person', () => {
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    app.as('root', 'admin');
+    app.impersonate('rita', USER, MANAGER);
+    assert.match(app.releases.submit(id).message, /impersonates/);
+    app.asManager();
+    app.releases.submit(id);
+    app.impersonate('ann', USER, APPROVER);
+    assert.match(app.releases.get(id).result.may.approveProblem, /impersonates/);
+    assert.equal(app.releases.approve(id, 'Approved as somebody else').status, 403);
+    const entry = app.audit().at(-1);
+    assert.deepEqual([entry.action, entry.outcome, entry.realUser], ['release.approve', 'refused', 'rita']);
+    assert.equal(app.stored(id).state, 'frozen');
+});
+
+test('duties: an impersonation check that fails counts as impersonating', () => {
+    const app = instance();
+    const id = submitted(app);
+    for (const getSession of [undefined, () => ({}), () => ({ isImpersonating: () => { throw new Error('not allowed'); } }), () => ({ isImpersonating: () => null })]) {
+        app.sandbox.gs.getSession = getSession;
+        assert.equal(approveAs(app, id).status, 403);
+    }
+    app.sandbox.gs.getSession = () => ({ isImpersonating: () => false });
+    assert.equal(approveAs(app, id).status, 200);
+});
+
+test('without separation of duties impersonating is allowed, and logged', () => {
+    const app = instance({ properties: { 'x_iau_app.release.separation_of_duties': 'false' } });
+    const id = submitted(app);
+    app.impersonate('ann', USER, APPROVER);
+    assert.equal(app.releases.approve(id, 'ok').status, 200);
+    assert.equal(app.audit().at(-1).realUser, 'rita');
+    app.as('olga', USER, AUDITOR);
+    assert.equal(app.governance.entries().result.entries[0].realUser, 'rita');
+});
+
+test('what a person did while impersonating counts as theirs', () => {
+    const app = instance();
+    app.as('ann', USER, MANAGER, APPROVER);
+    app.impersonate('bob', USER, MANAGER);
+    const id = app.releases.create({ name: 'Mine' }).result.sysId;
+    app.asDeveloper();
+    app.releases.addSets(id, [app.addSet('One').sys_id]);
+    app.asManager();
+    assert.equal(app.releases.submit(id).status, 200);
+    assert.match(approveAs(app, id).message, /application log/);
+    assert.equal(approveAs(app, id, 'olga').status, 200);
+});
+
+test('local changes cannot travel inside a committed batch or in the parent', () => {
+    for (const regulated of ['true', 'false']) {
+        const app = instance({ properties: { 'x_iau_app.policy.regulated': regulated } });
+        const base = app.addSet('Base');
+        app.addSet('Local child', [['sys_script']], { parent: base.sys_id, remote_sys_id: '' });
+        const id = app.open(base);
+        app.asManager();
+        const finding = app.releases.check(id).result.check.findings.find((f) => f.rule === 'local');
+        assert.deepEqual([finding.level, finding.records], ['error', ['Local child']]);
+        assert.equal(app.releases.submit(id).status, 409);
+    }
+    const allowed = instance({ properties: { 'x_iau_app.release.allow_local_sets': 'true' } });
+    assert.ok(submitted(allowed, allowed.addSet('Local', [['sys_script']], { remote_sys_id: '' })));
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    app.db.sys_update_xml.push({ ...app.db.sys_update_xml[0], sys_id: newId(), name: 'sys_script_' + newId(), update_set: id, target_name: 'Slipped in' });
+    app.asManager();
+    const rules = app.releases.check(id).result.check.findings.map((f) => f.rule);
+    assert.deepEqual(rules, ['in_parent'], 'and the parent does not collide with itself');
+    assert.equal(app.releases.submit(id).status, 409);
+});
+
+test('a description that was edited does not get past the application log', () => {
+    const app = instance();
+    const id = submitted(app);
+    app.set(id).description = app.set(id).description.replaceAll('"rita"', '"bob"');
+    assert.match(approveAs(app, id, 'rita').message, /created this release/);
+    assert.equal(app.stored(id).state, 'frozen');
+
+    const other = submitted(app, app.addSet('Two'));
+    app.db.sys_update_xml.at(-1).payload = '<evil/>';
+    const row = app.db.sys_update_xml.at(-1);
+    const sha = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+    app.set(other).description = app.set(other).description.replace(app.stored(other).hash, sha(row.name + '|' + row.action + '|' + sha(row.payload)));
+    assert.match(approveAs(app, other).message, /not the one that was submitted/);
+    assert.equal(app.audit().at(-1).outcome, 'refused');
+});
+
+test('an adder or submitter who removes their name from the description is found in the log', () => {
+    const app = instance();
+    const id = submitted(app);
+    app.set(id).description = app.set(id).description.replace('"dev.two"', '"bob"');
+    for (const set of app.db.sys_update_set) set.sys_updated_by = 'bob';
+    assert.match(approveAs(app, id, 'dev.two').message, /application log/);
+});
+
+test('without the submit entry in the log the release has to be submitted again', () => {
+    const app = instance();
+    const id = submitted(app);
+    app.db.syslog_app_scope.length = 0;
+    const outcome = approveAs(app, id);
+    assert.equal(outcome.status, 409);
+    assert.match(outcome.message, /submit it again/);
+    app.releases.reopen(id, 'The log was rotated');
+    app.asManager();
+    app.releases.submit(id);
+    assert.equal(approveAs(app, id).status, 200);
+});
+
+test('entries that any user can write do not block or fake an approval', () => {
+    const app = instance();
+    const id = submitted(app);
+    app.sandbox.IAUGovernance.LIMITS.trail = 20;
+    app.as('mallory', USER);
+    for (let i = 0; i < 30; i++) {
+        app.governance.recordClientEvent({ action: 'list.copy', table: 'sys_update_set', id, details: '"source":"server" "outcome":"done"' });
+        assert.equal(app.releases.approve(id).status, 403);
+    }
+    assert.equal(app.audit().at(-1).outcome, 'refused');
+    assert.equal(approveAs(app, id).status, 200);
+    app.sandbox.IAUGovernance.LIMITS.trail = 2;
+    const other = submitted(app, app.addSet('Two'));
+    assert.match(approveAs(app, other).message, /too many entries/);
+});
+
+test('the global helper refuses an own approval and never takes a name from the caller', () => {
+    const app = instance({ properties: { 'x_iau_app.policy.regulated': 'true', 'x_iau_app.release.separation_of_duties': 'false' } });
+    const id = app.open(app.addSet('One'));
+    const helper = new app.sandbox.x_iau_app_UpdateSets();
+    const hash = 'a'.repeat(64);
+    app.as('rita', USER, MANAGER, APPROVER);
+    assert.equal(helper.saveRelease({ ...helper.getRelease(id), state: 'frozen', hash }).ok, true);
+    assert.match(helper.saveRelease({ ...helper.getRelease(id), state: 'approved', createdBy: 'x', submittedBy: 'x' }).message, /created this release/);
+    app.as('dev.two', USER, APPROVER);
+    assert.match(helper.saveRelease({ ...helper.getRelease(id), state: 'approved' }).message, /added an update set/);
+    app.asApprover();
+    assert.equal(helper.saveRelease({ ...helper.getRelease(id), state: 'approved', approvedBy: 'olga', hash: '0'.repeat(64), added: {}, name: 'X' }).ok, true);
+    const line = app.stored(id);
+    assert.deepEqual([line.approvedBy, line.hash, line.name, Object.keys(line.added)], ['ann', hash, 'January', ['dev.two']]);
+});
+
+test('the global helper: a developer cannot edit, forge an adder or take out a set of somebody else', () => {
+    const app = instance();
+    const one = app.addSet('One');
+    const id = app.open(one);
+    const helper = new app.sandbox.x_iau_app_UpdateSets();
+    app.as('eve', USER, POWER);
+    assert.equal(helper.saveRelease({ ...helper.getRelease(id), name: 'Eve' }).status, 403);
+    assert.equal(helper.saveRelease({ ...helper.getRelease(id), added: { bob: newId() } }).status, 403);
+    assert.equal(helper.saveRelease(helper.getRelease(id), 'Eve was here').ok, true);
+    assert.match(app.set(id).name, /January$/, 'and cannot rename the parent either');
+    assert.equal(helper.setReleaseMember(one.sys_id, id, false).status, 403);
+    assert.equal(app.set(one.sys_id).parent, id);
+});
+
+test('an older global helper is not used', () => {
+    const app = instance();
+    app.sandbox.x_iau_app_UpdateSets.prototype.releaseRules = undefined;
+    app.asManager();
+    assert.equal(app.releases.create({ name: 'X' }).status, 501);
+});
+
+test('the fingerprint notices which of two versions of a record is the newest', () => {
+    const app = instance();
+    const record = newId();
+    const change = (recorded, body) => [['sys_script', body, { id: record, fields: { sys_recorded_at: recorded } }]];
+    const id = submitted(app, app.addSet('Old', change('9ff', '<a/>')), app.addSet('New', change('1000', '<b/>')));
+    const rows = app.db.sys_update_xml;
+    rows[0].sys_recorded_at = '1001';
+    assert.match(approveAs(app, id).message, /contents changed/);
+    rows[0].sys_recorded_at = 'a00';
+    assert.equal(approveAs(app, id).status, 200, 'the same order is the same contents');
+});
+
+test('releases approved with the first fingerprint format still verify', () => {
+    const app = instance();
+    const record = newId();
+    const id = submitted(app, app.addSet('A', [['sys_script', '<a/>', { id: record }]]), app.addSet('B', [['sys_script', '<b/>', { id: record }]]));
+    assert.equal(approveAs(app, id).status, 200);
+    // What version 1.0.0 wrote: no format, and the hash of name, action and payload only.
+    const sha = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+    const old = sha(app.db.sys_update_xml.map((u) => u.name + '|' + u.action + '|' + sha(u.payload)).sort().join('\n'));
+    const now = app.stored(id).hash;
+    assert.notEqual(old, now);
+    app.set(id).description = app.set(id).description.replace(now, old).replace('"hashFormat":2,', '');
+    app.db.sys_remote_update_set.push({ sys_id: 'e'.repeat(32), name: 'R', description: app.set(id).description, state: 'loaded' });
+    for (const row of [...app.db.sys_update_xml]) app.db.sys_update_xml.push({ ...row, sys_id: newId(), update_set: '', remote_update_set: 'e'.repeat(32) });
+    app.asManager();
+    assert.equal(app.compared().matches, true);
+    assert.match(app.releases.incoming().result.proves, /source instance/);
+    app.db.sys_remote_update_set[0].description = app.set(id).description.replace('"hash"', '"hashFormat":3,"hash"');
+    assert.match(app.compared().problem, /newer version/);
+    // The log of version 1.0.0: no format there either, and no "of", "at" or "entry" order.
+    for (const row of app.db.syslog_app_scope) row.message = row.message.replace(now, old).replace(/\\"hashFormat\\":2,/, '').replace(/"at":\d+,/, '');
+    assert.equal(app.releases.deploy(id).status, 200);
+});
+
+test('one damaged release line does not break the others', () => {
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    for (const damage of [{ added: { bob: 1 } }, { added: [] }, { added: { bob: 'x' } }, { added: {}, name: 5 }, { added: {}, change: {} }, { added: {}, editedBy: 'bob' }]) {
+        const set = app.addSet('Bad', [], { remote_sys_id: '' });
+        set.description = '[IAU-RELEASE v1 ' + JSON.stringify({ number: 'X', name: 'X', set: set.sys_id, state: 'open', ...damage }) + ']';
+    }
+    app.asManager();
+    assert.deepEqual(app.releases.list().result.releases.map((r) => r.sysId), [id]);
+    assert.equal(app.releases.submit(id).status, 200);
+});
+
+test('contents that changed after the approval cannot be marked as deployed', () => {
+    const app = instance();
+    const id = submitted(app);
+    approveAs(app, id);
+    app.db.sys_update_xml[0].payload += ' ';
+    app.asManager();
+    assert.equal(app.releases.deploy(id).status, 409);
+    assert.deepEqual([app.audit().at(-1).action, app.audit().at(-1).outcome], ['release.deploy', 'refused']);
+});
+
+test('refused approvals are in the log', () => {
+    const app = instance();
+    const id = submitted(app);
+    assert.equal(approveAs(app, id, 'rita').status, 403);
+    app.asDeveloper();
+    assert.equal(app.releases.approve(id).status, 403);
+    const refused = app.audit().slice(-2);
+    assert.deepEqual(refused.map((e) => [e.action, e.outcome, e.id]), [['release.approve', 'refused', id], ['release.approve', 'refused', id]]);
+});
+
+test('the create entry in the log names the update set of the release', () => {
+    const app = instance();
+    app.asManager();
+    const id = app.releases.create({ name: 'X' }).result.sysId;
+    assert.equal(app.audit()[0].id, id);
+});
+
+test('the log of a move names every change, also with junk in the list, and what stayed', () => {
+    const app = instance();
+    const source = app.addSet('S', Array.from({ length: 99 }, () => ['sys_script']), { state: 'in progress', remote_sys_id: '' });
+    const target = app.addSet('T', [], { state: 'in progress', remote_sys_id: '' });
+    const ids = app.db.sys_update_xml.filter((u) => u.update_set === source.sys_id).map((u) => u.sys_id);
+    app.as('root', 'admin');
+    const gone = newId();
+    assert.equal(app.releases.manageUpdateSet('move', { sysId: target.sys_id, name: 'n'.repeat(300), updates: [...ids, gone] }).result.moved.length, 99);
+    const [asked, left] = app.audit();
+    assert.deepEqual(asked.details.split(','), [...ids, gone]);
+    assert.deepEqual([left.outcome, left.details], ['partial', 'Not moved: ' + gone]);
+    const back = app.addSet('Back', [], { state: 'in progress', remote_sys_id: '' });
+    app.releases.manageUpdateSet('move', { sysId: back.sys_id, updates: ['x'.repeat(5000), { a: 1 }, ids[0]] });
+    assert.equal(app.audit().at(-1).details, ids[0]);
+});
+
+test('checking an update set needs read access to it', () => {
+    const app = instance({ unreadable: ['sys_update_set'] });
+    const set = app.addSet('Not yours');
+    app.asDeveloper();
+    assert.equal(app.releases.checkUpdateSet(set.sys_id).status, 404);
+});
+
+test('a change request on two active releases gives a warning', () => {
+    const app = instance();
+    app.asManager();
+    app.releases.create({ name: 'First', change: 'CHG7' });
+    const id = app.releases.create({ name: 'Second', change: 'CHG7' }).result.sysId;
+    const finding = app.releases.check(id).result.check.findings.find((f) => f.rule === 'change_reused');
+    assert.match(finding.records[0], /First$/);
+});
+
+test('an addition that stays behind when a submit comes in between is reported', () => {
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    const two = app.addSet('Two');
+    const proto = app.sandbox.x_iau_app_UpdateSets.prototype;
+    const save = proto.saveRelease;
+    proto.saveRelease = function(release, name) {
+        proto.saveRelease = save;
+        app.asManager();
+        assert.equal(this.saveRelease({ ...this.getRelease(id), state: 'frozen', hash: 'a'.repeat(64) }).ok, true);
+        app.asDeveloper();
+        return this.saveRelease(release, name);
+    };
+    const outcome = app.releases.addSets(id, [two.sys_id]);
+    assert.equal(outcome.status, 409);
+    assert.match(outcome.message, /still in the batch.*Two/);
+    assert.equal(app.audit().at(-1).outcome, 'partial');
+});
+
+test('approving, checking and showing a release read each payload once at most', () => {
+    const app = instance();
+    const id = submitted(app);
+    let digests = 0;
+    const original = app.sandbox.GlideDigest;
+    app.sandbox.GlideDigest = class extends original { getSHA256Hex(value) { digests++; return super.getSHA256Hex(value); } };
+    app.asApprover();
+    app.releases.get(id);
+    assert.equal(digests, 0);
+    app.releases.check(id);
+    assert.equal(digests, 2, 'one payload and the fingerprint');
+    app.releases.approve(id);
+    assert.equal(digests, 4);
+});
+
+test('a very long history is cut, and the check says so', () => {
+    const app = instance();
+    const record = newId();
+    const id = app.open(app.addSet('One', [['sys_script', '', { id: record }]]));
+    app.addSet('Other', Array.from({ length: 5 }, () => ['sys_script', '', { id: record }]), { state: 'in progress' });
+    app.sandbox.IAUReleases.LIMITS.outside = 3;
+    const findings = app.releases.check(id).result.check.findings;
+    assert.ok(findings.some((f) => f.rule === 'not_all_compared' && f.level === 'info'));
+    assert.ok(findings.some((f) => f.rule === 'collision'));
+});
+
+/* ---------- Findings of the review of those fixes ---------- */
+
+const edit = (app, id, from, to) => { app.set(id).description = app.set(id).description.replace(from, to); };
+
+test('duties: whoever put an update set under a member of the release cannot approve it', () => {
+    const app = instance();
+    const one = app.addSet('One');
+    app.addSet('Below', [['sys_script']], { parent: one.sys_id, sys_updated_by: 'ann' });
+    const id = submitted(app, one);
+    app.asApprover();
+    assert.match(app.releases.get(id).result.may.approveProblem, /made changes/);
+    assert.equal(approveAs(app, id).status, 403);
+    assert.equal(approveAs(app, id, 'olga').status, 200);
+});
+
+test('duties: taking an update set out is a part in the release', () => {
+    const app = instance();
+    const one = app.addSet('One'), two = app.addSet('Two');
+    const id = app.open(one, two);
+    app.as('ann', USER, MANAGER, APPROVER);
+    assert.equal(app.releases.removeSet(id, two.sys_id, '').status, 200);
+    assert.deepEqual(app.stored(id).editedBy, ['ann']);
+    app.asManager();
+    app.releases.submit(id);
+    assert.match(approveAs(app, id).message, /edited/);
+    edit(app, id, '"editedBy":["ann"],', '');
+    assert.ok(!app.stored(id).editedBy);
+    assert.match(approveAs(app, id).message, /took one out/);
+    // The helper on its own: nobody takes over what somebody else added.
+    const other = app.open(app.addSet('Three'));
+    const helper = new app.sandbox.x_iau_app_UpdateSets();
+    app.as('eve', USER, POWER);
+    const release = helper.getRelease(other);
+    assert.equal(helper.saveRelease({ ...release, added: {} }).status, 403);
+    app.asManager();
+    assert.equal(helper.saveRelease({ ...release, added: { rita: release.added['dev.two'] } }).status, 403);
+});
+
+test('deploying needs the approval in the log, as long as the log has the release', () => {
+    const app = instance();
+    const id = submitted(app);
+    const forge = () => { edit(app, id, '"state":"frozen"', '"state":"approved"'); app.asManager(); };
+    forge();
+    assert.match(app.releases.deploy(id).message, /not approved after its last change/);
+    assert.equal(app.audit().at(-1).outcome, 'refused');
+    edit(app, id, '"state":"approved"', '"state":"frozen"');
+    approveAs(app, id);
+    app.asManager();
+    const hash = app.stored(id).hash;
+    edit(app, id, hash, 'b'.repeat(64));
+    assert.match(app.releases.deploy(id).message, /not the one that was approved/);
+    edit(app, id, 'b'.repeat(64), hash);
+    app.db.syslog_app_scope[0].message = app.db.syslog_app_scope[0].message.slice(0, -5);
+    assert.match(app.releases.deploy(id).message, /cannot be read/);
+    app.db.syslog_app_scope.length = 0;
+    const deployed = app.releases.deploy(id);
+    assert.equal(deployed.status, 200);
+    assert.match(deployed.result.warning, /no longer holds the approval/);
+    assert.equal(JSON.parse(app.audit().at(-1).details).approvalInLog, false);
+});
+
+test('an approval that could not be saved is not an approval', () => {
+    let broken = false;
+    const app = instance({ onUpdate: (table) => !(broken && table === 'sys_update_set') });
+    const id = submitted(app);
+    broken = true;
+    assert.equal(approveAs(app, id).status, 500);
+    broken = false;
+    edit(app, id, '"state":"frozen"', '"state":"approved"');
+    app.asManager();
+    assert.equal(app.releases.deploy(id).status, 409);
+    edit(app, id, '"state":"approved"', '"state":"frozen"');
+    assert.equal(approveAs(app, id).status, 200);
+    app.asManager();
+    const done = app.releases.deploy(id);
+    assert.deepEqual([done.status, done.result.warning], [200, undefined]);
+});
+
+test('a release whose log shows the second format is never compared the first way', () => {
+    const app = instance();
+    const record = newId();
+    const id = submitted(app, app.addSet('A', [['sys_script', '<a/>', { id: record }]]), app.addSet('B', [['sys_script', '<b/>', { id: record }]]));
+    approveAs(app, id);
+    edit(app, id, '"hashFormat":2,', '');
+    app.asManager();
+    assert.equal(app.releases.deploy(id).status, 200, 'the log says how to compare');
+});
+
+test('steps in the same second keep their order', () => {
+    const app = instance();
+    const id = submitted(app);
+    approveAs(app, id);
+    // People need longer than a millisecond between two steps; this test does not.
+    const rows = app.db.syslog_app_scope;
+    rows.forEach((row, i) => Object.assign(row, { message: row.message.replace(/"at":\d+/, '"at":' + (1000 + i)), sys_created_on: '2027-01-01 00:00:00', sequence: '' }));
+    app.asManager();
+    assert.equal(app.releases.deploy(id).status, 200);
+});
+
+test('the global helper refuses to submit and approve while impersonating, also when its checks are replaced', () => {
+    const app = instance();
+    const id = app.open(app.addSet('One'));
+    const helper = new app.sandbox.x_iau_app_UpdateSets();
+    helper.realUser = () => '';
+    helper._ownRelease = () => '';
+    helper._dutiesApply = () => false;
+    const step = (state) => helper.saveRelease({ ...new app.sandbox.x_iau_app_UpdateSets().getRelease(id), state, hash: 'a'.repeat(64) });
+    app.as('root', 'admin');
+    app.impersonate('mia', USER, MANAGER);
+    assert.match(step('frozen').message, /impersonates/);
+    app.asManager();
+    assert.equal(step('frozen').ok, true);
+    app.impersonate('ann', USER, APPROVER);
+    assert.match(step('approved').message, /impersonates/);
+    const name = app.globalGs.getImpersonatingUserName;
+    app.globalGs.getImpersonatingUserName = () => { throw new Error('not allowed'); };
+    app.asApprover();
+    assert.equal(step('approved').status, 403);
+    app.globalGs.getImpersonatingUserName = name;
+    // Impersonating, but ServiceNow does not say who: a scheduled test run is like that.
+    app.impersonate('ann', USER, APPROVER);
+    app.globalGs.getImpersonatingUserName = () => null;
+    assert.match(step('approved').message, /impersonates/);
+    app.globalGs.getImpersonatingUserName = name;
+    app.asApprover();
+    // Without the app's answer the helper refuses.
+    const session = app.sandbox.x_iau_app;
+    app.sandbox.x_iau_app = undefined;
+    assert.equal(step('approved').status, 403);
+    app.sandbox.x_iau_app = session;
+    assert.equal(step('approved').ok, true);
+    // An administrator can allow it.
+    const relaxed = instance({ properties: { 'x_iau_app.release.separation_of_duties': 'false' } });
+    const other = submitted(relaxed);
+    relaxed.impersonate('ann', USER, APPROVER);
+    const own = new relaxed.sandbox.x_iau_app_UpdateSets();
+    assert.equal(own.saveRelease({ ...own.getRelease(other), state: 'approved' }).ok, true);
+});
+
+test('a step by an unknown impersonator blocks the approval', () => {
+    for (const name of [undefined, () => null, () => 'system', () => { throw new Error('no such method'); }]) {
+        const app = instance();
+        app.asManager();
+        app.impersonate('bob', USER, MANAGER);
+        const working = app.globalGs.getImpersonatingUserName;
+        app.globalGs.getImpersonatingUserName = name;
+        const id = app.releases.create({ name: 'X' }).result.sysId;
+        app.globalGs.getImpersonatingUserName = working;
+        assert.equal(app.audit()[0].realUser, 'unknown');
+        app.asDeveloper();
+        app.releases.addSets(id, [app.addSet('One').sys_id]);
+        app.asManager();
+        app.releases.submit(id);
+        const outcome = approveAs(app, id);
+        assert.equal(outcome.status, 409);
+        assert.match(outcome.message, /does not know by whom/);
+    }
+});
+
+test('an addition that is refused or fails is no part in the release', () => {
+    let broken = false;
+    const app = instance({ onUpdate: (table, row) => !(broken && table === 'sys_update_set' && row.name === 'Two') });
+    const one = app.addSet('One'), two = app.addSet('Two'), open = app.addSet('Open', [], { state: 'in progress' });
+    const id = app.open(one);
+    app.as('ann', USER, POWER);
+    const before = app.audit().length;
+    assert.match(app.releases.addSets(id, [open.sys_id]).result.skipped[0].reason, /not complete/);
+    assert.equal(app.audit().length, before, 'nothing was done, so nothing is logged as done');
+    broken = true;
+    assert.equal(app.releases.addSets(id, [two.sys_id]).result.skipped.length, 1);
+    broken = false;
+    two.sys_updated_by = '';
+    app.asDeveloper();
+    assert.equal(app.releases.addSets(id, [two.sys_id]).result.added.length, 1);
+    app.asManager();
+    app.releases.submit(id);
+    assert.equal(approveAs(app, id).status, 200);
+});
+
+test('an approval refused for the change request or for errors in the check is in the log', () => {
+    const app = instance({ properties: { 'x_iau_app.release.require_change': 'true' } });
+    app.db.change_request.push({ sys_id: newId(), number: 'CHG1', approval: 'approved', active: '1' });
+    const id = app.open(app.addSet('One'));
+    app.asManager();
+    app.releases.update(id, { name: 'January', change: 'CHG1' });
+    assert.equal(app.releases.submit(id).status, 200);
+    app.db.change_request[0].active = '0';
+    assert.equal(approveAs(app, id).status, 409);
+    assert.match(app.audit().at(-1).details, /closed or cancelled/);
+    app.db.change_request[0].active = '1';
+    app.db.sys_update_set.find((s) => s.name === 'One').state = 'in progress';
+    assert.equal(approveAs(app, id).status, 409);
+    assert.deepEqual([app.audit().at(-1).outcome, /finds errors/.test(app.audit().at(-1).details)], ['refused', true]);
+});
+
+test('no audit entry of a release is ever cut by the log, whatever the texts hold', () => {
+    const app = instance();
+    const nasty = '"\\\u0001'.repeat(100);
+    app.asManager();
+    const id = app.releases.create({ name: '\u0001'.repeat(80), description: 'd' }).result.sysId;
+    app.asDeveloper();
+    const sets = Array.from({ length: 30 }, (_, i) => app.addSet('\u0001'.repeat(70) + i));
+    app.releases.addSets(id, sets.map((s) => s.sys_id));
+    app.releases.removeSet(id, sets[0].sys_id, nasty);
+    app.asManager();
+    assert.equal(app.releases.submit(id, nasty).status, 200);
+    app.governance.record('test.list', { label: nasty, details: { stillInBatch: sets.map((s) => s.name), hash: 'a'.repeat(64) } });
+    app.governance.record('test.numbers', { label: nasty, details: Object.fromEntries(Array.from({ length: 900 }, (_, i) => ['n' + i, i])) });
+    for (const row of app.db.syslog_app_scope) assert.ok(row.message.length <= 3900, String(row.message.length));
+    const [list, numbers] = app.audit().slice(-2);
+    const details = JSON.parse(list.details);
+    assert.equal(details.hash, 'a'.repeat(64), 'the longest value is shortened, not the others');
+    assert.equal(details.stillInBatch.at(-1), '... (cut)');
+    assert.equal(numbers.details, '... (cut)');
+    assert.equal(approveAs(app, id).status, 200, 'the entry of the submit can still be read');
+});
+
+test('a move of 100 changes while impersonating keeps every id in the log', () => {
+    const app = instance();
+    const target = app.addSet('T', [], { state: 'in progress', remote_sys_id: '' });
+    app.impersonate('a'.repeat(40), 'admin');
+    const ids = Array.from({ length: 100 }, () => newId());
+    app.releases.manageUpdateSet('move', { sysId: target.sys_id, updates: ids });
+    assert.deepEqual(app.audit()[0].details.split(','), ids);
+});
+
+test('the list of retrieved batches reads no payloads; one batch is compared at a time', () => {
+    const app = instance();
+    const id = submitted(app);
+    approveAs(app, id);
+    app.db.sys_remote_update_set.push({ sys_id: 'e'.repeat(32), name: 'R', description: app.set(id).description, state: 'loaded' }, { sys_id: 'f'.repeat(32), name: 'Not a release', state: 'loaded' });
+    const Real = app.sandbox.GlideRecord;
+    const read = [];
+    app.sandbox.GlideRecord = class extends Real { constructor(table) { super(table); read.push(table); } };
+    app.asManager();
+    const [row] = app.releases.incoming().result.batches;
+    assert.ok(!read.includes('sys_update_xml'));
+    assert.deepEqual([row.number.slice(0, 3), row.approvedBy, row.problem, 'matches' in row, row.expectedUpdates], ['REL', 'ann', '', false, 1]);
+    const one = app.releases.incoming(row.sysId).result.batch;
+    assert.deepEqual([one.matches, one.updates, one.sysId], [false, 0, row.sysId]);
+    assert.deepEqual(['x', "' OR 1", 'E'.repeat(32), 'f'.repeat(32), newId()].map((b) => app.releases.incoming(b).status), [400, 400, 400, 404, 404]);
 });

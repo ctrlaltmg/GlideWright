@@ -68,6 +68,6 @@ export default [
     {
         // Global scope: ES5.
         files: ['src/global/iau_update_sets.js'],
-        languageOptions: { sourceType: 'script', ecmaVersion: 5, globals: { ...PLATFORM, ...readonly('GlideUpdateManager2') } }
+        languageOptions: { sourceType: 'script', ecmaVersion: 5, globals: { ...PLATFORM, ...readonly('GlideUpdateManager2', 'x_iau_app') } }
     }
 ];

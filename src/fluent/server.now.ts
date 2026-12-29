@@ -36,6 +36,19 @@ ScriptInclude({
 })
 
 ScriptInclude({
+    $id: Now.ID['iau_session'],
+    name: 'IAUSession',
+    apiName: 'x_iau_app.IAUSession',
+    description: 'Tells the global helper whether the session impersonates somebody, which global scripts may not ask themselves.',
+    script: Now.include('../server/IAUSession.js'),
+    // The global helper calls it, so it must be open to other scopes.
+    accessibleFrom: 'public',
+    clientCallable: false,
+    mobileCallable: false,
+    active: true,
+})
+
+ScriptInclude({
     $id: Now.ID['iau_governance'],
     name: 'IAUGovernance',
     apiName: 'x_iau_app.IAUGovernance',
@@ -57,7 +70,7 @@ ScriptInclude({
     active: true,
 })
 
-const JSON_OR_XML = 'application/json,application/xml,text/xml'
+const JSON_ONLY = 'application/json'
 
 /** Only users of the app may call the API. Each handler checks the roles again. */
 const restAcl = Acl({
@@ -75,6 +88,9 @@ RestApi({
     name: 'Instance Administrator Utilities',
     serviceId: 'iau',
     shortDescription: 'Configuration, sys_id lookup, access checks, update set additions and script-runner audit for the command palette.',
+    // Set here only: ServiceNow does not let a GET route have its own.
+    consumes: JSON_ONLY,
+    produces: JSON_ONLY,
     enforceAcl: [restAcl],
     routes: [
         {
@@ -82,8 +98,6 @@ RestApi({
             name: 'Get configuration',
             path: '/config',
             script: getConfig,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -91,8 +105,6 @@ RestApi({
             name: 'Get version',
             path: '/version',
             script: getVersion,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -100,8 +112,6 @@ RestApi({
             name: 'Find sys_id',
             path: '/sysid/{sys_id}',
             script: getSysId,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -110,8 +120,6 @@ RestApi({
             path: '/script_runs',
             method: 'POST',
             script: postScriptRun,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -119,8 +127,6 @@ RestApi({
             name: 'Check access',
             path: '/access',
             script: getAccess,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -129,8 +135,6 @@ RestApi({
             path: '/update_set_records',
             method: 'POST',
             script: postUpdateSetRecords,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -138,8 +142,6 @@ RestApi({
             name: 'List releases',
             path: '/releases',
             script: getReleases,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -148,8 +150,6 @@ RestApi({
             path: '/releases',
             method: 'POST',
             script: postRelease,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -157,8 +157,6 @@ RestApi({
             name: 'Get a release',
             path: '/releases/{sys_id}',
             script: getRelease,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -167,8 +165,6 @@ RestApi({
             path: '/releases/{sys_id}/{action}',
             method: 'POST',
             script: postReleaseAction,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -176,8 +172,6 @@ RestApi({
             name: 'Update sets that can join a release',
             path: '/release_candidates',
             script: getCandidates,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -185,8 +179,6 @@ RestApi({
             name: 'Retrieved release batches',
             path: '/release_incoming',
             script: getIncoming,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -194,8 +186,6 @@ RestApi({
             name: 'Open update sets, their changes or a check',
             path: '/update_sets',
             script: getUpdateSets,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -204,8 +194,6 @@ RestApi({
             path: '/update_sets/{action}',
             method: 'POST',
             script: postUpdateSetAction,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -213,8 +201,6 @@ RestApi({
             name: 'Read the audit entries',
             path: '/audit',
             script: getAudit,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
         {
@@ -223,8 +209,6 @@ RestApi({
             path: '/audit',
             method: 'POST',
             script: postAudit,
-            consumes: JSON_OR_XML,
-            produces: JSON_OR_XML,
             enforceAcl: [restAcl],
         },
     ],

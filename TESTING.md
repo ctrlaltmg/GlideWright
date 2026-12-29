@@ -1,11 +1,11 @@
 # Test matrix
 
 What the app was tested on, and what was not. Results come from the ATF suite
-(*Instance Administrator Utilities*, 42 tests) and the offline tests (`npm test`).
+(*Instance Administrator Utilities*, 44 tests) and the offline tests (`npm test`).
 
 | Area | Tested | Result | Not yet tested |
 |---|---|---|---|
-| ServiceNow release | Brazil (`glide-brazil-08-25-2026`), personal developer instance | Fresh install of 1.0.0 (app deleted, then `npm run setup`): all 42 ATF tests pass (24 Dec 2026) | Earlier families (Zurich, Yokohama), patch releases |
+| ServiceNow release | Brazil (`glide-brazil-08-25-2026`), personal developer instance | Fresh install of 1.0.0 (app deleted, then `npm run setup`): all 42 ATF tests pass (24 Dec 2026). The unreleased changes, installed over 1.0.0: all 44 ATF tests pass (28 Dec 2026) | Earlier families (Zurich, Yokohama), patch releases |
 | Browser | Chrome (ATF Client Test Runner and manual checks) | Passes | Firefox, Safari, Edge |
 | Roles | admin; a user with only `x_<prefix>_iau.user` (ATF *IAU 29*) | Power features and their REST resources refuse the user role | `security_admin` without admin, elevated roles |
 | Domain separation | – | – | A domain-separated instance |
@@ -26,4 +26,4 @@ npm test
 npm run setup -- --auth <alias> --yes
 ```
 
-The second runs the ATF suite at the end, with a Client Test Runner open in the browser, in scheduled mode (`/atf_test_runner.do?sysparm_nostack=true&sysparm_scheduled_tests_only=true`): the CI/CD API starts the suite as a scheduled run, and without such a runner every test is skipped. Keep that browser tab visible while the suite runs: in a hidden or minimized window the browser slows the page's timers, and the browser tests time out after 10 minutes.
+The second runs the ATF suite at the end, with a Client Test Runner open in the browser, in scheduled mode (`/atf_test_runner.do?sysparm_nostack=true&sysparm_scheduled_tests_only=true`): the CI/CD API starts the suite as a scheduled run, and without such a runner every test is skipped. Start only when the page shows the connection status *Connected*. Keep that browser tab visible while the suite runs, with the screen unlocked: in a hidden or minimized window, or behind the lock screen, the browser slows the page's timers, and the browser tests time out after 10 minutes.

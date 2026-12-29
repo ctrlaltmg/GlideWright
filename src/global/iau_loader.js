@@ -9,7 +9,7 @@
  * URL carries a cache key from GET /api/x_iau_app/iau/version. The last key is kept
  * in localStorage, so every page loads the palette straight from the browser cache
  * without waiting for the server. The key is checked again in the background at most
- * once a minute; a new key (the palette was saved or upgraded) is used from the next page,
+ * once a minute, whether the server answers or not; a new key (the palette was saved or upgraded) is used from the next page,
  * in every open tab.
  *
  * Portals: portal pages have no g_user, so no role check is possible there. A desktop page
@@ -78,8 +78,11 @@
     function start() {
         var knownKey = read(STORAGE_KEY);
         if (knownKey) inject(knownKey);
-        var checkedAt = Number(read(CHECKED_KEY)) || 0;
-        if (knownKey && Date.now() - checkedAt < CHECK_EVERY_MS) return;
+        // A time in the future (the clock was wrong) counts as never checked.
+        var age = Date.now() - (Number(read(CHECKED_KEY)) || 0);
+        if (knownKey && age >= 0 && age < CHECK_EVERY_MS) return;
+        // Noted before the answer: while the API fails, not every page asks it again.
+        if (knownKey) write(CHECKED_KEY, String(Date.now()));
 
         var dailyKey = new Date().toISOString().slice(0, 10);
         if (typeof window.fetch !== 'function') {

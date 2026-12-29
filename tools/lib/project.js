@@ -42,6 +42,40 @@ function listFiles(dir, base = dir) {
 /** The folder npm run setup builds a scope in. */
 const workspaceFor = (scope) => path.join(root, '.iau', 'builds', scope);
 
+/** True for the folder itself and everything in it. */
+const inside = (dir, parent) => dir === parent || dir.startsWith(parent + path.sep);
+
+/**
+ * Why a folder must not be replaced by a copy, or ''. The copy starts by deleting the folder, so
+ * only a new or empty folder, an earlier copy, or a build folder of setup will do.
+ */
+function outputProblem(outDir, sourceDir) {
+    if (fs.existsSync(path.join(outDir, '.git'))) return outDir + ' is a git repository. Nothing was deleted: choose a new or empty folder.';
+    if (inside(sourceDir, outDir)) return 'The output folder must not be the project or one of its parents.';
+    const builds = path.join(sourceDir, '.iau', 'builds');
+    if (inside(outDir, builds) && outDir !== builds) return '';
+    if (inside(outDir, sourceDir)) return 'The output folder must not be inside the project (only .iau/builds is).';
+    const stat = fs.statSync(outDir, { throwIfNoEntry: false });
+    if (!stat) return '';
+    if (!stat.isDirectory()) return outDir + ' is a file, not a folder.';
+    if (!fs.readdirSync(outDir).length) return '';
+    let earlier = null;
+    try { earlier = JSON.parse(fs.readFileSync(path.join(outDir, 'package.json'), 'utf8')); } catch { /* not a copy of this project */ }
+    return earlier?.name === pkg.name && earlier.servicenow?.retargetedFrom ? '' : outDir + ' is not empty and is not an earlier copy of this project. Nothing was deleted: choose a new or empty folder.';
+}
+
+/**
+ * The real path of a folder that may not exist yet, so a link cannot hide where it is. Only the
+ * native version also gives the letter case on the disk: where case does not count, "/Project" and
+ * "/project" are one folder, and these paths are compared as text.
+ */
+function realFolder(dir) {
+    const resolved = path.resolve(dir);
+    if (fs.existsSync(resolved)) return fs.realpathSync.native(resolved);
+    const parent = path.dirname(resolved);
+    return parent === resolved ? resolved : path.join(realFolder(parent), path.basename(resolved));
+}
+
 /**
  * Writes a copy of the project under the given scope and returns its folder. For the project's
  * own scope there is nothing to change: the project itself is returned.
@@ -51,8 +85,9 @@ function retargetProject(scope, { outDir = workspaceFor(scope), sourceDir = root
     if (scope === DEFAULT_SCOPE) return { dir: sourceDir, scope, loader: DEFAULT_LOADER, report: { files: 0, scope: 0, ids: 0 } };
     const problem = core.scopeProblem(scope);
     if (problem) throw new Error(problem);
-    const resolvedOut = path.resolve(outDir);
-    if (resolvedOut === sourceDir || sourceDir.startsWith(resolvedOut + path.sep)) throw new Error('The output folder must not be the project or one of its parents.');
+    const resolvedOut = realFolder(outDir);
+    const refused = outputProblem(resolvedOut, realFolder(sourceDir));
+    if (refused) throw new Error(refused);
 
     const rewrite = core.rewriter({ from: DEFAULT_SCOPE, to: scope, loader: DEFAULT_LOADER, ids: appIds(sourceDir) });
     const loader = scope + '_loader';
@@ -81,4 +116,4 @@ function retargetProject(scope, { outDir = workspaceFor(scope), sourceDir = root
     return { dir: resolvedOut, scope, loader, report: { files, scope: rewrite.counts.scope, ids: rewrite.counts.ids } };
 }
 
-module.exports = { retargetProject, workspaceFor, appIds, DEFAULT_SCOPE, DEFAULT_LOADER, root };
+module.exports = { retargetProject, outputProblem, workspaceFor, appIds, DEFAULT_SCOPE, DEFAULT_LOADER, root };

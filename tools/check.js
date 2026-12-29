@@ -11,7 +11,7 @@ const acorn = require('acorn');
 
 const root = path.join(__dirname, '..');
 const uiScripts = ['src/client/iau_command_palette.js', 'src/client/iau_docs_content.js', 'src/client/iau_diagnostics.js', 'src/client/iau_releases.js', 'src/client/iau_acorn.js', 'src/global/iau_loader.js'];
-const serverScripts = ['src/server/IAUService.js', 'src/server/IAUGovernance.js', 'src/server/IAUReleases.js', 'src/global/iau_update_sets.js'];
+const serverScripts = ['src/server/IAUService.js', 'src/server/IAUSession.js', 'src/server/IAUGovernance.js', 'src/server/IAUReleases.js', 'src/global/iau_update_sets.js'];
 /** Server modules (ES modules): the REST handlers. */
 const moduleDir = path.join(root, 'src/server/modules');
 const serverModules = fs.readdirSync(moduleDir).filter((f) => f.endsWith('.js')).map((f) => 'src/server/modules/' + f);
@@ -35,7 +35,7 @@ for (const file of serverModules) {
 }
 for (const file of uiScripts) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
-    if (text.includes('$' + '{')) { failed = true; console.error(file + ': contains a dollar-brace sequence. Run npm run build:convert.'); }
+    if (text.includes('$' + '{')) { failed = true; console.error(file + ': contains a dollar-brace sequence. Run npm run build.'); }
     if (/<script/i.test(text)) { failed = true; console.error(file + ': contains a literal script tag.'); }
 }
 console.log(failed ? 'Check failed.' : 'All checks passed.');

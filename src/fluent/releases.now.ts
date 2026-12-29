@@ -65,7 +65,7 @@ Property({
     value: 'true',
     type: 'boolean',
     roles: { write: ['admin'] },
-    description: 'A release cannot be approved by a person who created or submitted it, added an update set to it, or made a change in it. Always on in regulated mode.',
+    description: 'A release cannot be approved by a person who created, edited or submitted it, added an update set to it, or made a change in it, nor submitted or approved while impersonating. On unless the value is false; always on in regulated mode.',
 })
 
 Property({

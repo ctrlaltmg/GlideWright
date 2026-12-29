@@ -122,7 +122,7 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
         {
             name: 'IAU 37 - Releases: separation of duties',
             type: 'Server',
-            checks: 'The person who submitted a release cannot approve it, an admin included; a user with only the approver role can, but cannot create, add, deploy or read the audit log',
+            checks: 'The person who created a release cannot approve it, an admin included; an update set can be taken out and added again; nobody approves while impersonating, neither on the page nor through the global helper, and the audit entry names the real person (unknown in a scheduled run); a suite started through the CI/CD API runs impersonated itself, so there the submission is refused as well, and goes on without separation of duties; without separation of duties a user with only the approver role approves, but cannot create, add, deploy or read the audit log',
             steps: [
                 serverStep(function() {
                     setProperty('x_iau_app.release.separation_of_duties', 'true');
@@ -133,9 +133,25 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                             var set = makeUpdateSet('IAU ATF duties');
                             releases.manageUpdateSet('complete', { sysId: set.sysId });
                             var id = releases.create({ name: 'ATF duties' }).result.sysId;
-                            releases.addSets(id, [set.sysId]);
+                            expect(releases.checkUpdateSet(set.sysId).result.updates).toBe(1);
+                            expect(releases.addSets(id, [set.sysId]).result.added.length).toBe(1);
+                            var removed = releases.removeSet(id, set.sysId, 'Taken out by the ATF test');
+                            expect(removed.status).toBe(200);
+                            expect(removed.result.items.length).toBe(0);
+                            expect(releases.addSets(id, [set.sysId]).result.added.length).toBe(1);
+                            // ServiceNow runs a scheduled suite, as the CI/CD API starts it, impersonated.
+                            var impersonated = String(gs.getSession().isImpersonating()) === 'true';
+                            if (impersonated) {
+                                var early = releases.submit(id, '');
+                                expect(early.status).toBe(403);
+                                expect(early.message).toContain('impersonates');
+                                expect(releases.get(id).result.state).toBe('open');
+                                setProperty('x_iau_app.release.separation_of_duties', 'false');
+                            }
                             expect(releases.submit(id, '').status).toBe(200);
-                            expect(releases.get(id).result.may.approveProblem.length > 0).toBe(true);
+                            setProperty('x_iau_app.release.separation_of_duties', 'true');
+                            outputs.table = impersonated ? 'impersonated' : 'direct';
+                            expect(releases.get(id).result.may.approveProblem).toContain('You created this release');
                             expect(releases.approve(id, 'I approve my own work').status).toBe(403);
                             outputs.record_id = id;
                         });
@@ -153,19 +169,50 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                             expect(releases.deploy(id, '').status).toBe(403);
                             expect(new IAUGovernance().entries(0).status).toBe(403);
                         });
-                        it('approves', function() {
+                        it('cannot approve while impersonated, and the log names the real person', function() {
+                            // The step before this one impersonates the user it created.
+                            expect(String(gs.getSession().isImpersonating())).toBe('true');
+                            var refused = releases.approve(id, 'Approved as somebody else');
+                            expect(refused.status).toBe(403);
+                            expect(refused.message).toContain('impersonates');
+                            var parent = new GlideRecord('sys_update_set');
+                            parent.get(id);
+                            var log = new GlideRecord('syslog_app_scope');
+                            log.addQuery('message', 'CONTAINS', '"action":"release.approve"');
+                            log.addQuery('message', 'CONTAINS', '"id":"' + id + '"');
+                            log.addQuery('sys_created_by', gs.getUserName());
+                            log.query();
+                            expect(log.next()).toBe(true);
+                            var entry = JSON.parse(log.getValue('message').substring(IAUGovernance.LOG_PREFIX.length));
+                            expect(entry.outcome).toBe('refused');
+                            // ServiceNow does not say who started a scheduled run.
+                            var creator = parent.getValue('sys_created_by');
+                            if (String(steps('__SETUP_STEP__').table) === 'direct') expect(entry.realUser).toBe(creator);
+                            else expect(entry.realUser).toBe('unknown');
+                        });
+                        it('cannot get around that with the global helper', function() {
+                            var helper = new global.x_iau_app_UpdateSets();
+                            // Global code may not ask this itself: the answer comes from the app.
+                            expect(helper._impersonates()).toBe(true);
+                            var release = helper.getRelease(id);
+                            release.state = 'approved';
+                            expect(helper.saveRelease(release).status).toBe(403);
+                            expect(releases.get(id).result.state).toBe('frozen');
+                        });
+                        it('approves when an administrator turned separation of duties off', function() {
+                            setProperty('x_iau_app.release.separation_of_duties', 'false');
                             var approved = releases.approve(id, 'Checked by somebody else');
                             expect(approved.status).toBe(200);
                             expect(approved.result.state).toBe('approved');
                         });
                     });
-                })
+                }, [setProperty])
             ]
         },
         {
             name: 'IAU 38 - Regulated mode, policy and audit log',
             type: 'Server',
-            checks: 'One property turns every strict rule on; the script runner is refused on the server; audit entries are in the application log with the app as source, and nobody can edit or delete them, admins included; the app has no table of its own',
+            checks: 'One property turns every strict rule on; the script runner is refused on the server, and otherwise logs a long script completely; audit entries are in the application log with the app as source, and nobody can edit or delete them, admins included; the app has no table of its own',
             steps: [serverStep(function() {
                 var governance = new IAUGovernance();
                 describe('Regulated mode', function() {
@@ -184,6 +231,17 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                         setProperty('x_iau_app.script_runner.enabled', 'true');
                         expect(new IAUService().logScriptRun('gs.info(1);', 'global').status).toBe(403);
                         expect(new IAUService().getConfig().scriptRunnerEnabled).toBe(false);
+                    });
+                });
+                describe('The script runner', function() {
+                    it('has the whole script in the log before it runs, whatever is in it', function() {
+                        setProperty('x_iau_app.policy.regulated', 'false');
+                        setProperty('x_iau_app.policy.disabled_commands', '');
+                        var line = 'var a = "it\'s {0} & <b> \\\\ %s";\n\t// \u00e9 \u20ac\n';
+                        var script = new Array(300).join(line) + 'gs.info(1);';
+                        var run = new IAUService().logScriptRun(script, 'global');
+                        expect(run.message).toBe(undefined);
+                        expect(run.status).toBe(201);
                     });
                 });
                 describe('The audit log', function() {
@@ -257,6 +315,7 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                             await click('check');
                             await until(function() { return by('check-title'); }, 'the check');
                             await click('submit'); await click('reason-ok');
+                            // Refused while impersonating: then this fails with the page's own message.
                             await state('frozen');
                             out.duty = (by('duty') || {}).textContent || '';
                             out.approveOff = by('approve').disabled;
@@ -304,7 +363,8 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                     out.all = await count('sys_user', 'active=true');
                     out.with = await count('sys_user', 'active=true^RLQUERYincident.caller_id,>=1^ENDRLQUERY');
                     out.without = await count('sys_user', 'active=true^RLQUERYincident.caller_id,=0^ENDRLQUERY');
-                    t.openPalette(); t.type('inc -prioritty:1'); t.enter(); await t.wait(2500);
+                    t.openPalette(); t.type('inc -prioritty:1'); t.enter();
+                    for (var n = 0; n < 75 && String(t.footer()).indexOf('No such field') < 0; n++) await t.wait(200);
                     out.wrongField = t.footer();
                     t.type('inc -state:!'); t.enter(); await t.wait(300);
                     out.wrongFilter = t.footerIsError();
@@ -349,6 +409,7 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                 await openPage(recordUrl);
                 var result = await sn_atf.evaluate(async function(id) {
                     var api = window.InstanceAdminUtilities, t = window.__iau, out = {};
+                    var toastSays = async function(text) { for (var n = 0; n < 75 && String(t.toast()).indexOf(text) < 0; n++) await t.wait(200); return t.toast(); };
                     var g_form = window.g_form;
                     api.toggleFormLog();
                     g_form.setValue('impact', g_form.getValue('impact') === '1' ? '2' : '1');
@@ -369,8 +430,7 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                     out.unknown = await refused('nope_x');
                     t.openPalette(); await api.showFieldEditor(context, ['cause', 'Set', 'by', 'ATF']);
                     t.palette().querySelector('.sn-tn-btn.danger').click();
-                    await t.wait(2500);
-                    out.set = t.toast();
+                    out.set = await toastSays('cause is now');
                     var headers = { Accept: 'application/json', 'X-UserToken': window.g_ck };
                     out.saved = (await (await fetch('/api/now/table/incident/' + id + '?sysparm_fields=cause', { headers: headers })).json()).result.cause;
 
@@ -382,8 +442,7 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                     document.querySelector('[data-sn-tn-paste]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
                     await t.wait(300);
                     t.palette().querySelector('.sn-tn-btn.primary').click();
-                    await t.wait(3500);
-                    out.attached = t.toast();
+                    out.attached = await toastSays('Attached screenshot-');
                     t.openPalette(); await api.showAttachments(context);
                     t.palette().querySelector('.sn-tn-table .sn-tn-btn').click();
                     for (var i = 0; i < 40 && !(document.querySelector('[data-sn-tn-attachment] img') || {}).naturalWidth; i++) await t.wait(200);
@@ -454,8 +513,8 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                     expect(result.sets).toEqual(['IAU ATF other set']);
                     await sn_atf.delay(1000);
                     await openPage('/sys_properties.do?sys_id=' + recordId);
-                    await sn_atf.delay(3000);
-                    var banner = await sn_atf.evaluate(function() {
+                    var banner = await sn_atf.evaluate(async function() {
+                        for (var n = 0; n < 75 && !document.getElementById('iau-edit-warning'); n++) await new Promise(function(r) { setTimeout(r, 200); });
                         var b = document.getElementById('iau-edit-warning');
                         window.setPreference('iau.edit_warning', 'false');
                         return b ? b.textContent : '';
@@ -463,6 +522,78 @@ module.exports = ({ SETUP_SERVER, UI_HELPERS }) => {
                     expect(banner).toContain('IAU ATF other set');
                     expect(banner).toContain('by you');
                 }, { timeoutMinutes: 3 })
+            ]
+        },
+        {
+            name: 'IAU 43 - REST API: a user without a role of the app',
+            type: 'Server and browser',
+            checks: 'Every route of the REST API, read and write, refuses a signed-in user who has no role of the app',
+            steps: [setup,
+                { type: 'createUser', inputs: { first_name: 'IAU', last_name: 'ATF No Role', impersonate: 'true' } },
+                uiStep(async function() {
+                    await sn_atf.navigate('/sys_user_preference_list.do?sysparm_query=sys_idISEMPTY');
+                    var result = await sn_atf.evaluate(async function(id) {
+                        for (var n = 0; n < 75 && !window.g_ck; n++) await new Promise(function(r) { setTimeout(r, 200); });
+                        var call = function(method, path) {
+                            var options = { method: method, headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-UserToken': window.g_ck } };
+                            if (method === 'POST') options.body = '{}';
+                            return fetch('/api/x_iau_app/iau' + path, options).then(function(r) { return r.status; });
+                        };
+                        var out = { token: !!window.g_ck, allowed: [] };
+                        var routes = ['GET /config', 'GET /version', 'GET /sysid/' + id, 'GET /access?table=incident', 'GET /releases', 'GET /releases/' + id, 'GET /release_candidates', 'GET /release_incoming', 'GET /update_sets', 'GET /audit',
+                            'POST /script_runs', 'POST /update_set_records', 'POST /releases', 'POST /releases/' + id + '/approve', 'POST /update_sets/create', 'POST /audit'];
+                        for (var i = 0; i < routes.length; i++) {
+                            var parts = routes[i].split(' ');
+                            var status = await call(parts[0], parts[1]);
+                            if (status !== 403) out.allowed.push(routes[i] + ': ' + status);
+                        }
+                        return out;
+                    }, recordId);
+                    expect(result.token).toBe(true);
+                    expect(result.allowed).toEqual([]);
+                })
+            ]
+        },
+        {
+            name: 'IAU 44 - REST API: refusals',
+            type: 'Server and browser',
+            checks: 'An unknown release action is 404 and an unknown update set action 400; a body that is not JSON, not an object or has objects instead of text is 400; a user with only x_iau_app.user is refused on every route that changes a release or an update set',
+            steps: [setup,
+                uiStep(async function() {
+                    await openPage('/incident_list.do?sysparm_query=active%3Dtrue');
+                    var result = await sn_atf.evaluate(async function(id) {
+                        var post = function(path, body) { return fetch('/api/x_iau_app/iau' + path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-UserToken': window.g_ck }, body: body }).then(function(r) { return r.status; }); };
+                        return {
+                            action: await post('/releases/' + id + '/drop', '{}'),
+                            setAction: await post('/update_sets/drop', '{}'),
+                            noRelease: await post('/releases/' + id + '/check', '{}'),
+                            // No such release: a body that is ignored gives 404.
+                            bodies: [await post('/releases/' + id + '/check', '{'), await post('/releases/' + id + '/check', '[]'), await post('/releases/' + id + '/check', '{"name":{"a":1}}'), await post('/releases/' + id + '/check', '{"updateSets":"x"}')]
+                        };
+                    }, recordId);
+                    expect(result.action).toBe(404);
+                    expect(result.setAction).toBe(400);
+                    expect(result.noRelease).toBe(404);
+                    expect(result.bodies).toEqual([400, 400, 400, 400]);
+                }),
+                { type: 'createUser', inputs: { first_name: 'IAU', last_name: 'ATF Only User', impersonate: 'true', roles: [ROLE.user] } },
+                uiStep(async function() {
+                    await openPage('/sys_user_list.do', true);
+                    var result = await sn_atf.evaluate(async function(id) {
+                        var call = function(method, path) { return fetch('/api/x_iau_app/iau' + path, { method: method, headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-UserToken': window.g_ck }, body: method === 'POST' ? '{}' : undefined }).then(function(r) { return r.status; }); };
+                        var out = { config: await call('GET', '/config'), allowed: [] };
+                        var paths = ['/releases', '/update_set_records', '/script_runs'];
+                        ['update', 'add', 'remove', 'check', 'submit', 'approve', 'reopen', 'deploy', 'cancel'].forEach(function(a) { paths.push('/releases/' + id + '/' + a); });
+                        ['create', 'rename', 'complete', 'reopen', 'move'].forEach(function(a) { paths.push('/update_sets/' + a); });
+                        for (var i = 0; i < paths.length; i++) {
+                            var status = await call('POST', paths[i]);
+                            if (status !== 403) out.allowed.push(paths[i] + ': ' + status);
+                        }
+                        return out;
+                    }, recordId);
+                    expect(result.config).toBe(200);
+                    expect(result.allowed).toEqual([]);
+                })
             ]
         }
     ];
