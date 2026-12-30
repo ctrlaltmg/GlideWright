@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
-- `npm run setup` runs the ATF suite again: it opens the Client Test Runner in scheduled mode, which the CI/CD API needs (every test was skipped without it), and waits long enough for the whole suite.
+**Security notice.** Version 1.0.0 can let somebody approve a release they had a part in: it only looked at who created a change, not at who last changed it, and it accepted approvals while impersonating. If you use Releases, update, and look again at the releases approved with 1.0.0: compare the approver with the people who last changed the update sets in them. The other fixes under *Security* concern all users.
 
-Update the global loader together with the app (`npm run setup` does; with the XML files, import the batch file): the app needs the new update set helper.
+Update the global loader and helper together with the app (`npm run setup` does; with the XML files, import the batch file): the app needs the new update set helper.
 
 ### Security
 - Releases: nobody approves a release when they last changed one of its update sets or updates, edited it, or took an update set out of it. Before, only the creator of a change counted.
@@ -27,10 +27,12 @@ Update the global loader together with the app (`npm run setup` does; with the X
 - Two ATF tests, for users without a role and for refused requests: 44 in all.
 
 ### Fixed
+- `npm run setup` runs the ATF suite again: it opens the Client Test Runner in scheduled mode, which the CI/CD API needs (every test was skipped without it), and waits long enough for the whole suite.
 - Pickers: Enter no longer acts on the rows of the previous search.
 - `unimp` works, also in another tab and without the power role, once the server confirms the impersonation.
 - Diagnostics and Releases say that the session has ended, instead of showing no errors or a technical message, and show the server's own messages.
 - Code check: quick fixes for `==`, `var` and `gs.log` are offered only where they keep what the script does; fewer false alarms, and more cases found.
+- A step of a release or a script run is no longer refused when ServiceNow shows its new log entry a moment late: the app looks again for up to two seconds.
 - Long log entries no longer freeze the Errors tab.
 - The Production tab compares one batch at a time.
 - The sys_id search no longer reports a record of a table without sys_ids for an id that does not exist.

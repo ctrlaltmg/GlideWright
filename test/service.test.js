@@ -175,6 +175,11 @@ test('script runner: a script that is not completely in the log does not run', (
     assert.equal(app.service.logScriptRun('x'.repeat(20000), 'global').status, 500);
 });
 
+test('the script runner waits for log entries that appear late', () => {
+    const app = createInstance({ properties: { ...RUNNER }, lateLog: 3 });
+    assert.equal(app.service.logScriptRun('x'.repeat(20000), 'global').status, 201);
+});
+
 test('adding to an update set: input, role, helper and audit', () => {
     const id = newId();
     const app = createInstance({ tables: { incident: [{ sys_id: id, number: 'INC1' }] } });

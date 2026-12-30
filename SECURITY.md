@@ -4,6 +4,8 @@
 
 Please do not open a public issue for a security problem. Use **Security > Report a vulnerability** on this repository's GitHub page (private vulnerability reporting), or contact the repository owner directly. Include the version, the instance release, and the steps to reproduce.
 
+Security fixes go into the newest version only. Version 1.0.0 has known problems, above all in release approval: update to 1.1.0 or later. [CHANGELOG.md](CHANGELOG.md) lists them.
+
 ## What the app does
 
 - **Access.** Everything needs the role `x_<prefix>_iau.user`; impersonation, the background-script runner and update set changes also need `x_<prefix>_iau.power`; releases have their own roles (`release_manager`, `release_approver`, `auditor`). Admins have all of them, but separation of duties holds for admins too. The browser checks are for convenience: a REST ACL admits only users of the app, and each REST handler checks the roles again on the server, and refuses a command that an administrator turned off.

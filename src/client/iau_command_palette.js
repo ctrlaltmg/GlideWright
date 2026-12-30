@@ -1,6 +1,6 @@
 /**
  * @file Instance Administrator Utilities: technical names + command palette
- * @version 1.0.0
+ * @version 1.1.0
  * @scope x_iau_app (Instance Administrator Utilities)
  *
  * Global UI Script shipped inside the "Instance Administrator Utilities" scoped app.
@@ -72,7 +72,7 @@
 
     /** Settings that control the script. Change these, not the code below. */
     const CONFIG = Object.freeze({
-        version: '1.0.0',
+        version: '1.1.0',
         appScope: APP_SCOPE,
         /** Needed for anything to run. Admins always pass hasRole(). */
         userRole: (APP_SCOPE + '.user'),

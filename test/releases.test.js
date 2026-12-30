@@ -246,6 +246,30 @@ test('nothing changes when the audit entry cannot be written', () => {
     assert.ok(app.log.length > 0);
 });
 
+test('a log entry that appears late does not stop a step', () => {
+    const app = instance({ lateLog: 3 });
+    app.asManager();
+    const created = app.releases.create({ name: 'Late' });
+    assert.equal(created.status, 200);
+    assert.deepEqual(app.audit().map((e) => [e.action, e.outcome]), [['release.create', 'done']]);
+    assert.deepEqual(app.log, [], 'nothing is reported as not written');
+});
+
+test('a log that goes silent while sets are added is waited for once, and every set is taken out again', () => {
+    let entries = Infinity;
+    const app = instance({ onUpdate: (table) => table !== 'syslog_app_scope' || --entries >= 0 });
+    const sets = Array.from({ length: 12 }, (_, i) => app.addSet('Set ' + i));
+    const id = app.open(app.addSet('First'));
+    app.sandbox.IAUGovernance.READ_BACK_MS = 150;
+    entries = 11;
+    app.asDeveloper();
+    const from = Date.now();
+    assert.equal(app.releases.addSets(id, sets.map((set) => set.sys_id)).status, 500);
+    const took = Date.now() - from;
+    assert.ok(took >= 150 && took < 600, 'one wait, not one for each entry: ' + took + ' ms');
+    assert.ok(sets.every((set) => !app.set(set.sys_id).parent));
+});
+
 test('a parent set that cannot be created leaves no release behind', () => {
     const app = instance({ onUpdate: (table) => table !== 'sys_update_set' });
     app.asManager();
