@@ -5,7 +5,7 @@ What the app was tested on, and what was not. Results come from the ATF suite
 
 | Area | Tested | Result | Not yet tested |
 |---|---|---|---|
-| ServiceNow release | Brazil (`glide-brazil-08-25-2026`), personal developer instance | Fresh install of 1.0.0 (app deleted, then `npm run setup`): all 42 ATF tests pass (24 Dec 2026). 1.1.0, installed over 1.0.0: all 44 ATF tests pass (29 Dec 2026) | Earlier families (Zurich, Yokohama), patch releases |
+| ServiceNow release | Brazil (`glide-brazil-08-25-2026`), personal developer instance | Fresh install of 1.0.0 (app deleted, then `npm run setup`): all 42 ATF tests pass (24 Dec 2026). 1.1.0, installed over 1.0.0: all 44 ATF tests pass (29 Dec 2026). 1.1.1, installed over 1.1.0: all 44 ATF tests pass (2 Jan 2027) | Earlier families (Zurich, Yokohama), patch releases |
 | Browser | Chrome (ATF Client Test Runner and manual checks) | Passes | Firefox, Safari, Edge |
 | Roles | admin; a user with only `x_<prefix>_iau.user` (ATF *IAU 29*) | Power features and their REST resources refuse the user role | `security_admin` without admin, elevated roles |
 | Domain separation | – | – | A domain-separated instance |

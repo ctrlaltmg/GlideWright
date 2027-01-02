@@ -91,9 +91,9 @@ Download the files from the [latest GitHub release](https://github.com/ctrlaltmg
 
 | File | What it holds | Use it |
 |---|---|---|
-| `Instance_Administrator_Utilities_1.1.0_batch.xml` | The app and the loader, in one update set batch | **To install everything at once (recommended)** |
-| `Instance_Administrator_Utilities_1.1.0.xml` | The scoped app only | With the loader file below |
-| `Instance_Administrator_Utilities_Global_loader_1.1.0.xml` | The loader only | With the app file above |
+| `Instance_Administrator_Utilities_1.1.1_batch.xml` | The app and the loader, in one update set batch | **To install everything at once (recommended)** |
+| `Instance_Administrator_Utilities_1.1.1.xml` | The scoped app only | With the loader file below |
+| `Instance_Administrator_Utilities_Global_loader_1.1.1.xml` | The loader only | With the app file above |
 | `retarget.html` | A page that puts the XML files under your own scope, in your browser | Before importing, if you want your own scope |
 
 To use your own scope, open `retarget.html` in a browser, pick the batch file, type your vendor prefix and download the new file. Nothing is uploaded.
@@ -102,7 +102,7 @@ To use your own scope, open `retarget.html` in a browser, pick the batch file, t
 2. Open **System Update Sets > Retrieved Update Sets**.
 3. Under **Related Links**, click **Import Update Set from XML**.
 4. Choose the batch file and click **Upload**.
-5. Open **Instance Administrator Utilities 1.1.0 (app + global loader)**. Its state is *Loaded*.
+5. Open **Instance Administrator Utilities 1.1.1 (app + global loader)**. Its state is *Loaded*.
 6. Click **Preview Update Set Batch** and wait for the preview to finish. On a new instance there should be no problems to review.
 7. Click **Commit Update Set Batch** and wait for it to finish.
 8. Reload the browser window.
