@@ -14,7 +14,7 @@
 var IAUService = Class.create();
 
 IAUService.SCOPE = 'x_iau_app';
-IAUService.VERSION = '1.1.0';
+IAUService.VERSION = '1.1.1';
 IAUService.USER_ROLE = 'x_iau_app.user';
 IAUService.POWER_ROLE = 'x_iau_app.power';
 IAUService.PROPERTY = {

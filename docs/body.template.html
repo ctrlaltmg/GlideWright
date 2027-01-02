@@ -1,6 +1,6 @@
 <header class="topbar">
   <a class="brand" href="#overview"><span class="brand-mark">/</span>GlideWright<span class="brand-sub"> – Instance Administrator Utilities</span></a>
-  <span class="ver">v1.1.0</span>
+  <span class="ver">v1.1.1</span>
   <span class="spacer"></span>
   <span class="kbd-hint">Open the palette with <kbd>Ctrl</kbd> <kbd>/</kbd> or <kbd>Option</kbd> <kbd>K</kbd></span>
 </header>
@@ -133,10 +133,10 @@ npm run setup</code></pre></div>
         <h3>Without the SDK</h3>
         <ol class="prose">
           <li>Go to <strong>System Update Sets &gt; Retrieved Update Sets</strong> and click <strong>Import Update Set from XML</strong>.</li>
-          <li>Import <code>Instance_Administrator_Utilities_1.1.0_batch.xml</code>, which holds the app and the loader.</li>
-          <li>Open the parent, <strong>Instance Administrator Utilities 1.1.0 (app + global loader)</strong>, click <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</li>
+          <li>Import <code>Instance_Administrator_Utilities_1.1.1_batch.xml</code>, which holds the app and the loader.</li>
+          <li>Open the parent, <strong>Instance Administrator Utilities 1.1.1 (app + global loader)</strong>, click <strong>Preview Update Set Batch</strong>, then <strong>Commit Update Set Batch</strong>.</li>
         </ol>
-        <p>With two files instead: the app file <code>Instance_Administrator_Utilities_1.1.0.xml</code> first, then the loader file, or <strong>Install the loader</strong> in <a href="#setup">Setup check</a>.</p>
+        <p>With two files instead: the app file <code>Instance_Administrator_Utilities_1.1.1.xml</code> first, then the loader file, or <strong>Install the loader</strong> in <a href="#setup">Setup check</a>.</p>
 
         <h3>Which scope</h3>
         <p>The app always takes the vendor prefix of the instance it is installed on: <code>x_&lt;prefix&gt;_iau</code>. Every instance of a company shares the prefix, so dev, test and prod get the same app and every new version upgrades it; the SDK also refuses an app with another prefix. For the XML files, <code>retarget.html</code>, attached to each GitHub release, puts them under your prefix in the browser. A copy under another prefix stays a separate app: remove it after installing.</p>
@@ -482,7 +482,7 @@ npm run setup</code></pre></div>
         <h3>How it reaches Workspaces</h3>
         <p>Workspaces do not load Global UI Scripts, and ServiceNow has no setting that adds a script to every Workspace. The Next Experience shell, though, is a single-page app: moving from a classic page to a Workspace in the same tab does not reload the browser window. So when a classic page opens inside the shell (any <code>/now/nav/ui/classic/...</code> page), the palette also loads itself once into the shell's top window. From there it keeps running when you open a Workspace from the <strong>Workspaces</strong> menu, and it draws the header buttons.</p>
         <p>Workspace links you open in a <strong>new tab</strong> from a page where the app runs (<kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click, middle-click, or a link that opens a new tab) go through the launcher page on their own: it opens the Workspace inside the shell with the app loaded. Nothing to set up.</p>
-        <div class="callout note"><span class="tag">Note</span><p>Only a Workspace that is the first page of a tab without passing through the app (an address typed or pasted in the browser, a browser bookmark, a link in an email) starts without it: ServiceNow loads no UI Scripts in Workspaces and gives apps no hook to run in them. In that tab, any of these loads it: open a classic page once (for example from the <strong>All</strong> menu); open the launcher link <code>/x_iau_app_open.do?target=/now/sow/home</code> instead (command <code>ws.link</code> copies one for the page you are on); or click the bookmarklet below. None of them is needed for normal use.</p></div>
+        <div class="callout note"><span class="tag">Note</span><p>Only a Workspace that is the first page of a tab without passing through the app (an address typed or pasted in the browser, a browser bookmark, a link in an email) starts without it: ServiceNow loads no UI Scripts in Workspaces and gives apps no hook to run in them. The browser's <strong>reload button</strong> has the same effect as opening the address again. The reload keys (<kbd>Cmd</kbd> <kbd>R</kbd>, <kbd>Ctrl</kbd> <kbd>R</kbd> or <kbd>F5</kbd>) keep the app: they reload the Workspace through the launcher page. The keys do not work while the cursor is in an embedded frame, or when the address is very long. Going <strong>Back</strong> to a page from before such a reload opens it without the app; open a list or form once to bring it back. In that tab, any of these loads it: open a classic page once (for example from the <strong>All</strong> menu); open the launcher link <code>/x_iau_app_open.do?target=/now/sow/home</code> instead (command <code>ws.link</code> copies one for the page you are on); or click the bookmarklet below. None of them is needed for normal use.</p></div>
         <div class="callout note"><span class="tag">Note</span><p><strong>Home after signing in</strong> is a Next Experience page too, so the palette keys do nothing there until a classic page (a list or a form) has opened in that tab. To have the palette from the very first page, start your session from the launcher link <code>/x_iau_app_open.do?target=/now/nav/ui/home</code>, for example as your bookmark for the instance: signing in brings you back to it.</p></div>
         <h3>Bookmarklet</h3>
         <p>Drag this link to your bookmarks bar, then click the bookmark on any Workspace page to load the utilities there. It loads the same app script, and the app's REST API still checks your role.</p>
@@ -615,6 +615,7 @@ npm run setup</code></pre></div>
             <tr><td><kbd>Cmd</kbd> <kbd>/</kbd> does nothing in Safari</td><td>Safari uses it to show or hide the status bar and never passes it to the page. Use <kbd>Option</kbd> <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>/</kbd>.</td></tr>
             <tr><td>Old behaviour after an update</td><td>The loader checks for a new version at most once a minute and uses it from the next page, in every tab. Reload the page once more. In the Next Experience shell, reload the whole window to refresh its top-window copy.</td></tr>
             <tr><td>The palette keys do nothing on Home after signing in</td><td>No classic page has opened in that tab yet, and Home loads no UI Scripts. Open any list or form once, or start from the launcher link <code>/x_iau_app_open.do?target=/now/nav/ui/home</code> (see <a href="#workspaces">Workspaces and portals</a>).</td></tr>
+            <tr><td>The palette is gone after reloading a Workspace page</td><td>The browser's reload button starts the Workspace without the app, because ServiceNow loads no UI Scripts there. Reload with <kbd>Cmd</kbd> <kbd>R</kbd>, <kbd>Ctrl</kbd> <kbd>R</kbd> or <kbd>F5</kbd> instead. To bring it back, open any list or form once in that tab. After switching the update set no reload is needed.</td></tr>
             <tr><td>No technical names in a Workspace</td><td>Turn on <em>Technical names in Workspaces</em>. If the Workspace was the first page of the tab (typed address, browser bookmark, email link), open a classic page in that tab once, open it through the launcher link (<code>ws.link</code>), or use the <a href="#workspaces">bookmarklet</a>.</td></tr>
             <tr><td>Nothing on a portal page</td><td>An admin runs <em>Load in portals</em> in <a href="#setup">Setup check</a> (once for the instance). Then open any desktop page once in this browser, so the loader knows you passed the role check, and reload the portal page.</td></tr>
             <tr><td><code>fill</code> leaves a field empty</td><td>The toast lists the fields it could not fill: see <a href="#tools">fill</a> for the kinds it skips. Fill them by hand.</td></tr>
@@ -633,7 +634,7 @@ npm run setup</code></pre></div>
         <h2>Known limitations<a class="anchor" href="#limitations" aria-label="Link to Known limitations">#</a></h2>
         <ul class="prose">
           <li>In Workspaces, technical names cover form fields, choices and list columns, not the record header or custom components.</li>
-          <li>A Workspace that is the first page of a tab without passing through the app (typed address, browser bookmark, email link) starts without the utilities: the platform loads no UI Scripts in Workspaces and has no hook for apps to run there. One classic page in that tab, the launcher link (<code>ws.link</code>) or the bookmarklet loads them. New tabs opened from a page with the app use the launcher on their own.</li>
+          <li>A Workspace that is the first page of a tab without passing through the app (typed address, browser bookmark, email link) starts without the utilities: the platform loads no UI Scripts in Workspaces and has no hook for apps to run there. The browser's reload button on a Workspace page has the same effect; the reload keys keep the app. One classic page in that tab, the launcher link (<code>ws.link</code>) or the bookmarklet loads them. New tabs opened from a page with the app use the launcher on their own.</li>
           <li>Home after signing in is such a page: the palette keys work once a classic page has opened in the tab, or from the start through <code>/x_iau_app_open.do?target=/now/nav/ui/home</code>.</li>
           <li>UI action links cover UI actions and declarative actions. <em>Follow</em> and <em>Discuss</em> are built into the form header by the platform and are not UI actions, so they have no link; nor do the actions inside a Workspace's <em>More actions</em> menu, which carry nothing that identifies them.</li>
           <li>The header rows rely on the Next Experience header layout. If a release changes it, they are not shown and nothing else is affected. While they are shown the search field is a little narrower (190 pixels) to make room.</li>
@@ -660,6 +661,8 @@ npm run setup</code></pre></div>
       <!-- ============================ CHANGELOG ============================ -->
       <section id="changelog">
         <h2>Changelog<a class="anchor" href="#changelog" aria-label="Link to Changelog">#</a></h2>
+        <h3>1.1.1</h3>
+        <div class="change"><span class="pill p-later">Fixed</span><span>Reloading a <a href="#workspaces">Workspace</a> with <kbd>Cmd</kbd> <kbd>R</kbd>, <kbd>Ctrl</kbd> <kbd>R</kbd> or <kbd>F5</kbd> keeps the app. The browser's reload button still opens it without the app.</span></div>
         <h3>1.1.0</h3>
         <p>If you use Releases, update and look again at the releases approved with 1.0.0, which could let somebody approve a release they had a part in. Update the global loader together with the app. The full list is in <a href="https://github.com/ctrlaltmg/GlideWright/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.</p>
         <div class="change"><span class="pill p-later">Security</span><span>Stricter <a href="#releases">release approval</a>: whoever changed anything in a release cannot approve it, nobody approves while impersonating, and the log must confirm each step.</span></div>
@@ -682,7 +685,7 @@ npm run setup</code></pre></div>
         <div id="proposals"></div>
       </section>
 
-      <footer class="page-foot">GlideWright – Instance Administrator Utilities · v1.1.0 · scope x_iau_app</footer>
+      <footer class="page-foot">GlideWright – Instance Administrator Utilities · v1.1.1 · scope x_iau_app</footer>
     </div>
   </main>
 </div>

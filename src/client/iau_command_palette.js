@@ -1,6 +1,6 @@
 /**
  * @file Instance Administrator Utilities: technical names + command palette
- * @version 1.1.0
+ * @version 1.1.1
  * @scope x_iau_app (Instance Administrator Utilities)
  *
  * Global UI Script shipped inside the "Instance Administrator Utilities" scoped app.
@@ -72,7 +72,7 @@
 
     /** Settings that control the script. Change these, not the code below. */
     const CONFIG = Object.freeze({
-        version: '1.1.0',
+        version: '1.1.1',
         appScope: APP_SCOPE,
         /** Needed for anything to run. Admins always pass hasRole(). */
         userRole: (APP_SCOPE + '.user'),
@@ -590,6 +590,8 @@
      * in Workspaces, the forms. Global UI Scripts never run here; classic pages load this script into it.
      */
     const IS_NEXT_TOP = window === window.top && (window.location.pathname ?? '').startsWith('/now/');
+
+    const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform ?? '');
 
     /** This script's own URL, used to load the same version into the top window. */
     const OWN_SCRIPT_URL = document.currentScript?.src
@@ -8676,7 +8678,8 @@
         const deadline = Date.now() + LAUNCHER_WAIT_MS;
         while (Date.now() < deadline && !top.InstanceAdminUtilities) await new Promise((done) => { window.setTimeout(done, 150); });
         if (!top.InstanceAdminUtilities) say('Instance Administrator Utilities did not load; opening the Workspace without it.');
-        top.history.pushState({}, '', target);
+        // Replaces this page in the history: going Back to it would only open the Workspace again.
+        top.history.replaceState({}, '', target);
         top.dispatchEvent(new PopStateEvent('popstate', { state: {} }));
         return true;
     }
@@ -8754,6 +8757,46 @@
         // Capture phase, before the Workspace router turns the click into an in-page route.
         window.addEventListener('click', onWorkspaceLinkClick, true);
         window.addEventListener('auxclick', onWorkspaceLinkClick, true);
+    }
+
+    const RELOAD_ADDRESS_LIMIT = 6000;
+    const RELOAD_CHECK_MS = 3000;
+
+    /** The browser's own keys for a normal reload. With Shift it is a full reload, which stays the browser's. */
+    function isReloadKey(event) {
+        if (event.altKey || event.shiftKey) return false;
+        if (event.key === 'F5') return !IS_MAC && !event.metaKey && !event.ctrlKey;
+        const [wanted, other] = IS_MAC ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
+        return wanted && !other && String(event.key).toLowerCase() === 'r';
+    }
+
+    /**
+     * A reload throws this script out of the shell's top window, and a Workspace does not load it
+     * again. So the reload keys open the same page through the launcher. The browser's reload
+     * button cannot be caught.
+     * @param {KeyboardEvent} event
+     */
+    function onReloadKey(event) {
+        if (event.defaultPrevented || !state.enabled.app || state.recordingShortcut || !isReloadKey(event)) return;
+        const here = window.location.pathname + window.location.search + window.location.hash;
+        // Classic pages load the app by themselves; the builders with their own shell cannot use the launcher.
+        if (!isWorkspaceTarget(here) || isOwnShellTarget(here)) return;
+        // The shell encodes the launcher's address once more: too long, and the server refuses it.
+        if (encodeURIComponent(workspaceLauncherUrl(here)).length > RELOAD_ADDRESS_LIMIT) return;
+        event.preventDefault();
+        if (!event.repeat) reloadThroughLauncher(here);
+    }
+
+    /** The launcher needs the role, which may be gone since this page loaded: then a normal reload. */
+    async function reloadThroughLauncher(here) {
+        const tooLate = new Promise((_, reject) => { window.setTimeout(() => reject(new Error('No answer')), RELOAD_CHECK_MS); });
+        try {
+            await Promise.race([requestJson(CONFIG.restBase + '/config'), tooLate]);
+        } catch {
+            window.location.reload();
+            return;
+        }
+        window.location.replace(workspaceLauncherUrl(here));
     }
 
     /** ws.link: a launcher link for this Workspace page, to share or keep. */
@@ -8896,8 +8939,7 @@
         if (!isRecordedShortcut(value)) return '';
         const parts = value.slice('keys:'.length).split('+');
         const code = parts.pop();
-        const mac = /Mac|iPhone|iPad/.test(navigator.platform ?? '');
-        const names = { ctrl: 'Ctrl', alt: mac ? 'Option' : 'Alt', shift: 'Shift', meta: mac ? 'Cmd' : 'Win' };
+        const names = { ctrl: 'Ctrl', alt: IS_MAC ? 'Option' : 'Alt', shift: 'Shift', meta: IS_MAC ? 'Cmd' : 'Win' };
         const keyNames = { Slash: '/', Semicolon: ';', Comma: ',', Period: '.', Quote: "'", Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Space: 'Space' };
         const key = keyNames[code] ?? code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
         return [...parts.map((part) => names[part]), key].join(' + ');
@@ -9287,6 +9329,8 @@
         bindStorageSync();
         watchTheme();
         bindWorkspaceFieldInfo();
+        // Not in the capture phase: a page that uses the key itself comes first.
+        window.addEventListener('keydown', onReloadKey);
         exposeTestApi();
         const cached = readStorage(CONFIG.storage.switches, null);
         if (cached) applySwitches(cached);

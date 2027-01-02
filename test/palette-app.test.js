@@ -163,7 +163,10 @@ async function startApp({ pathname = '/incident.do', search = '', answer = () =>
         event.preventDefault = () => { event.defaultPrevented = true; };
         event.stopPropagation = () => { stopped = true; };
         for (const listener of [...(listeners.keydown ?? [])]) if (!stopped) listener(event);
-        return stopped ? event : target.fire('keydown', probe);
+        if (stopped) return event;
+        const fired = target.fire('keydown', probe);
+        fired.defaultPrevented ||= event.defaultPrevented;
+        return fired;
     };
     return Object.assign(page, {
         window, document, Element, press, listeners,
@@ -543,6 +546,65 @@ test('the launcher opens Workspace pages only, as they are written', async () =>
     const { api } = await startApp();
     for (const target of ['/now/sow/home', '/now/sow/record/incident/' + ID('a') + '?x=1#tab', '/now/nav/ui/home', '/now/navigator/home', '/now/sow/list/params/q/a%2Fb']) assert.equal(api.isWorkspaceTarget(target), true, target);
     for (const target of ['/now/../logout.do', '/now/%2e%2e/logout.do', '/now/./nav/ui/classic/params/target/x', '/now/%2E/nav/ui/classic', '/now/nav%2Fui/classic', '/now/nav', '/now/sow/../../logout.do', '/now/sow/\\x', '/now/sow//x', null]) assert.equal(api.isWorkspaceTarget(target), false, String(target));
+});
+
+test('the reload keys keep the app on a Workspace page', async () => {
+    const pathname = '/now/sow/record/incident/' + ID('a');
+    const app = await startApp({ pathname, search: '?x=1' });
+    const reload = '/x_iau_app_open.do?target=' + encodeURIComponent(pathname + '?x=1');
+    const windows = await startApp({ pathname, search: '?x=1', globals: { navigator: { platform: 'Win32', userAgent: 'test', language: 'en' } } });
+    for (const [page, key, more] of [[app, 'r', { metaKey: true }], [windows, 'r', { ctrlKey: true }], [windows, 'F5', {}]]) {
+        page.went.length = 0;
+        assert.equal(page.press(key, more).defaultPrevented, true, key);
+        assert.equal(page.press(key, { ...more, repeat: true }).defaultPrevented, true, key + ' held down');
+        await wait(5);
+        assert.deepEqual(page.went, [reload], key);
+    }
+    app.went.length = 0;
+    for (const [key, more] of [['r', {}], ['r', { ctrlKey: true }], ['R', { metaKey: true, shiftKey: true }], ['r', { metaKey: true, altKey: true }], ['F5', {}], ['t', { metaKey: true }]]) {
+        assert.equal(app.press(key, more).defaultPrevented, false, key + JSON.stringify(more));
+    }
+    app.inside('state.enabled.app = false');
+    assert.equal(app.press('r', { metaKey: true }).defaultPrevented, false, 'the master switch is off');
+    assert.deepEqual(app.went, []);
+    assert.equal(windows.press('r', { metaKey: true }).defaultPrevented, false, 'the Windows key');
+    assert.equal(windows.press('F5', { ctrlKey: true }).defaultPrevented, false, 'a full reload');
+});
+
+test('without the role, a session or an answer, the reload keys reload as the browser does', async () => {
+    for (const refusal of [{ status: 403 }, { status: 401 }, new Error('offline')]) {
+        let refuse = false;
+        const app = await startApp({ pathname: '/now/sow/home', answer: (url) => (refuse && url.includes('/iau/config') ? refusal : undefined) });
+        refuse = true;
+        app.press('r', { metaKey: true });
+        await wait(5);
+        assert.deepEqual(app.went, ['reload'], String(refusal.status ?? refusal));
+    }
+});
+
+test('an address too long for the launcher is left to the browser', async () => {
+    const app = await startApp({ pathname: '/now/sow/list/params/' + 'a'.repeat(6000) });
+    assert.equal(app.press('r', { metaKey: true }).defaultPrevented, false);
+});
+
+test('the reload keys are left alone where the app comes back by itself, or the launcher cannot go', async () => {
+    for (const pathname of ['/incident.do', '/now/nav/ui/classic/params/target/incident.do', '/now/builder/ui/home', '/now/workflow-studio/home']) {
+        const app = await startApp({ pathname });
+        assert.equal(app.press('r', { metaKey: true }).defaultPrevented, false, pathname);
+        assert.deepEqual(app.went, [], pathname);
+    }
+});
+
+test('the launcher leaves no page of its own to go Back to', async () => {
+    const history = [];
+    const parent = {
+        location: { origin: 'https://x.example', pathname: '/now/nav/ui/classic/params/target/x' }, InstanceAdminUtilities: {},
+        history: { pushState: (...entry) => history.push(['push', entry[2]]), replaceState: (...entry) => history.push(['replace', entry[2]]) },
+        dispatchEvent: (event) => history.push([event.type])
+    };
+    await startApp({ pathname: '/x_iau_app_open.do', search: '?target=' + encodeURIComponent('/now/sow/home'), globals: { parent, top: parent, PopStateEvent: class { constructor(type) { this.type = type; } } } });
+    await wait(10);
+    assert.deepEqual(history, [['replace', '/now/sow/home'], ['popstate']]);
 });
 
 /* ---------- Privacy mode (F17) ---------- */

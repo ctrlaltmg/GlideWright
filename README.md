@@ -12,7 +12,7 @@ A scoped application, built with the [ServiceNow SDK](https://github.com/service
 
 | | |
 |---|---|
-| **Version** | 1.1.0. Try it on a sub-production instance first; see [Known limits](#known-limits) |
+| **Version** | 1.1.1. Try it on a sub-production instance first; see [Known limits](#known-limits) |
 | **Scope** | `x_<your vendor prefix>_iau`: the installer takes the prefix of the instance |
 | **Tested on** | ServiceNow Brazil on a personal developer instance: Next Experience, Classic UI, Service Operations Workspace, Service Portal and Employee Center ([TESTING.md](TESTING.md)) |
 | **Install** | `npm run setup`, or one update set batch: [INSTALL.md](INSTALL.md) |
@@ -241,7 +241,7 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 
 Workspaces do not load Global UI Scripts. The Next Experience shell is a single-page app, though: when a classic page opens inside it, the palette loads itself once into the shell's top window, and keeps running when you open a Workspace in the same tab. Workspace links you open in a new tab from a page where the app runs (Cmd/Ctrl-click, middle-click, links that open a new tab) go through the launcher page on their own, so they also have the app. You need nothing else for those.
 
-Only a Workspace that is the first page of a tab without passing through such a page (an address typed or pasted in the browser, a browser bookmark, a link in an email) starts without the app. ServiceNow loads no UI Scripts in Workspaces and gives apps no hook to run in them. There, any of these loads it: open a classic page in that tab once; open the launcher link `/x_<prefix>_iau_open.do?target=/now/sow/home` instead (command `ws.link` copies one for the page you are on); or use the bookmarklet on the documentation page. None of them is required for normal use.
+Only a Workspace that is the first page of a tab without passing through such a page (an address typed or pasted in the browser, a browser bookmark, a link in an email) starts without the app. ServiceNow loads no UI Scripts in Workspaces and gives apps no hook to run in them. The browser's reload button on a Workspace page has the same effect; the reload keys (`Cmd + R`, `Ctrl + R` or `F5`) keep the app, because they reload through the launcher page (not while the cursor is in an embedded frame, or when the address is very long). Going Back to a page from before such a reload opens it without the app: open a list or form once to bring it back. There, any of these loads it: open a classic page in that tab once; open the launcher link `/x_<prefix>_iau_open.do?target=/now/sow/home` instead (command `ws.link` copies one for the page you are on); or use the bookmarklet on the documentation page. None of them is required for normal use.
 
 The same goes for **Home** right after you sign in: Home is a Next Experience page, so the palette keys do nothing there until a classic page (a list or a form) has opened in that tab. To have the palette from the first page, start your session from the launcher link `/x_<prefix>_iau_open.do?target=/now/nav/ui/home` (for example as your instance bookmark: signing in brings you back to it).
 
@@ -319,7 +319,7 @@ See [CHANGELOG.md](CHANGELOG.md). Planned next: translations, technical paths in
 
 ## Known limits
 
-- A Workspace, UI Builder or Workflow Studio page opened as the first page of a tab (typed address, bookmark, email link) starts without the app: the platform loads no UI Scripts there. A classic page in that tab, the launcher link (`ws.link`) or a new tab opened from a page with the app loads it.
+- A Workspace, UI Builder or Workflow Studio page opened as the first page of a tab (typed address, bookmark, email link), or reloaded with the browser's reload button, starts without the app: the platform loads no UI Scripts there. A classic page in that tab, the launcher link (`ws.link`) or a new tab opened from a page with the app loads it.
 - Home after signing in is such a page too: the palette keys work there once a classic page has opened in the tab, or from the start when the session begins at `/x_<prefix>_iau_open.do?target=/now/nav/ui/home`.
 - UI action links cover UI actions and declarative actions. Buttons the platform builds into the form header (*Follow*, *Discuss*) are not UI actions and have no link, and the actions inside a Workspace's *More actions* menu cannot be told apart, so they have none either.
 - In Workspaces, technical names cover form fields, choices and list columns, not the record header or custom components.

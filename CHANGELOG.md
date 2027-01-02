@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1
+
+If you come from 1.0.0, read the security notice of 1.1.0 below. The global loader and helper did not change since 1.1.0.
+
+### Fixed
+- Workspaces: reloading with `Cmd + R`, `Ctrl + R` or `F5` keeps the app. The page used to come back without it, for example after switching the update set. The browser's reload button still starts a Workspace without the app: ServiceNow loads no UI Scripts there.
+- The launcher page no longer stays in the browser history, where going Back to it opened the Workspace again.
+
 ## 1.1.0
 
 **Security notice.** Version 1.0.0 can let somebody approve a release they had a part in: it only looked at who created a change, not at who last changed it, and it accepted approvals while impersonating. If you use Releases, update, and look again at the releases approved with 1.0.0: compare the approver with the people who last changed the update sets in them. The other fixes under *Security* concern all users.
